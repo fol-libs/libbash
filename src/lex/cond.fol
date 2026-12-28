@@ -1,0 +1,108 @@
+// Inside `[[ ... ]]`: the operand of `=~` is a regex, and `!(` at a term negates a group.
+
+fun ends_regex(c: int): bol = {
+    return is_blank(c) or c == 10 or c == 59 or c == 38 or c == 60 or c == 62 or c == 41;
+};
+
+pro open_test(lx[mut, bor]: Lexer): non = {
+    push_mode(lx, MODE_COND);
+    var top: int = .len(lx.modes) - 1;
+    lx.modes[top].term = true;
+    return;
+};
+
+fun at_test_term(lx[bor]: Lexer): bol = {
+    var top: int = .len(lx.modes) - 1;
+    return lx.modes[top].kind == MODE_COND and lx.modes[top].term;
+};
+
+// Whether a `)` here closes a substitution the test sits in.
+fun closes_enclosing(lx[bor]: Lexer): bol = {
+    var[mut] i: int = .len(lx.modes) - 1;
+    if (lx.modes[i].depth != 0) { return false; };
+    while (i > 0) {
+        i = i - 1;
+        if (lx.modes[i].kind != MODE_COND) { return lx.modes[i].kind == MODE_COMMAND_SUB; };
+    };
+    return false;
+};
+
+fun word_ends_here(lx[bor]: Lexer): bol = {
+    var c: int = peek(lx);
+    return c < 0 or is_blank(c) or c == 10 or starts_operator(c);
+};
+
+// Whether a regex operand starts here rather than a comment, a separator or the closing `]]`.
+fun regex_begins(lx[bor]: Lexer): bol = {
+    var c: int = peek(lx);
+    if (c < 0 or ends_regex(c) or c == 35) { return false; };
+    if (not starts_with(lx, "]]")) { return true; };
+    var after: int = peek_ahead(lx, 2);
+    return not (after < 0 or ends_regex(after) or after == 124);
+};
+
+pro cond_token(lx[mut, bor]: Lexer): int = {
+    var c: int = peek([bor]lx);
+    if (c == 41 and closes_enclosing([bor]lx)) {
+        pop_mode(lx);
+        return next_token(lx);
+    };
+    var top: int = .len(lx.modes) - 1;
+    if (lx.modes[top].regex and not is_blank(c)) {
+        lx.modes[top].regex = false;
+        if (regex_begins([bor]lx)) {
+            push_mode(lx, MODE_REGEX);
+            return regex_piece(lx, 0);
+        };
+    };
+
+    var word_start: bol = lx.at_word_start;
+    var kind: int = normal_token(lx);
+    note_position(lx, kind, word_start);
+    if (kind == tree::L_PAREN) {
+        note_cond(lx, top, 1, true);
+    } else if (kind == tree::R_PAREN) {
+        note_cond(lx, top, -1, false);
+    } else if (kind == tree::AND_AND or kind == tree::PIPE_PIPE) {
+        note_cond(lx, top, 0, true);
+    } else if (kind == tree::TEXT and word_start and word_ends_here([bor]lx)) {
+        if (token_is([bor]lx, "]]")) {
+            pop_mode(lx);
+            return kind;
+        };
+        if (token_is([bor]lx, "=~") and mode_kind([bor]lx) == MODE_COND) { lx.modes[top].regex = true; };
+        var negates: bol = token_is([bor]lx, "!");
+        note_cond(lx, top, 0, negates);
+    } else if (tree::is_word_piece(kind) and word_start) {
+        note_cond(lx, top, 0, false);
+    };
+    return kind;
+};
+
+// Update a test's state, unless the token just read opened a mode on top of it.
+pro note_cond(lx[mut, bor]: Lexer, top: int, depth: int, term: bol): non = {
+    if (.len(lx.modes) - 1 != top or lx.modes[top].kind != MODE_COND) { return; };
+    lx.modes[top].depth = .max(0, lx.modes[top].depth + depth);
+    lx.modes[top].term = term;
+    return;
+};
+
+// A run of a regex operand's text, or a quote or expansion inside it.
+pro regex_piece(lx[mut, bor]: Lexer, start_depth: int): int = {
+    var c: int = peek([bor]lx);
+    if (is_quoting(c)) { return word_piece(lx); };
+    if (c >= 0 and start_depth == 0 and ends_regex(c)) {
+        pop_mode(lx);
+        return next_token(lx);
+    };
+    var[mut] depth: int = start_depth;
+    while (lx.pos < lx.size) {
+        var b: int = .widen(lx.bytes[lx.pos]);
+        if (is_quoting(b) or (depth == 0 and ends_regex(b))) { break; };
+        if (b == 40) { depth = depth + 1; }
+        else if (b == 41) { depth = depth - 1; };
+        lx.pos = lx.pos + 1;
+    };
+    set_depth(lx, depth);
+    return tree::TEXT;
+};

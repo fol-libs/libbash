@@ -1,0 +1,213 @@
+// Recursive descent over the token stream. Parsing never fails: a tree always covers the whole
+// input, and whatever went wrong is collected beside it.
+
+typ[exp] Parsed: rec = {
+    tree: tree::Tree,
+    errors: vec[diag::Diag],
+};
+
+// How many rules may nest before the grammar stops descending.
+con MAX_NEST: int = 1000;
+
+// What ends a command list besides reserved words: nothing, a `case` terminator, or a kind.
+con CLOSE_NONE: int = -1;
+con CLOSE_CASE: int = -2;
+
+// `starts` has one entry past the last token; `words` holds the reserved kind each token spells.
+// `guards` are the closers of enclosing constructs, which recovery must not step over.
+typ Parser: rec = {
+    tokens: vec[lex::Lexed],
+    starts: vec[int],
+    words: vec[int],
+    unclosed: vec[lex::Unclosed],
+    pos: int,
+    count: int,
+    backticks: int,
+    guards: vec[int],
+    depth: int,
+    nest: int,
+    too_deep: bol,
+    builder: tree::Builder,
+    errors: vec[diag::Diag],
+};
+
+pro new_parser(bytes: vec[u8]): Parser = {
+    var src: source::Source = source::from_bytes(bytes);
+    var lexing: lex::Lexing = lex::lex_bytes([mov]bytes);
+    var count: int = .len(lexing.tokens);
+    var[mut] starts: vec[int] = {};
+    var[mut] words: vec[int] = {};
+    starts.reserve(count + 1);
+    words.reserve(count);
+    var[mut] offset: int = 0;
+    var[mut] i: int = 0;
+    while (i < count) {
+        starts.push(offset);
+        var next: int = offset + lexing.tokens[i].length;
+        if (lexing.tokens[i].kind == tree::TEXT) {
+            words.push(reserved_kind([bor]src.bytes, offset, next));
+        } else {
+            words.push(-1);
+        };
+        offset = next;
+        i = i + 1;
+    };
+    starts.push(offset);
+    return {
+        tokens = [mov]lexing.tokens,
+        starts = [mov]starts,
+        words = [mov]words,
+        unclosed = [mov]lexing.unclosed,
+        pos = 0,
+        count = count,
+        backticks = 0,
+        guards = {},
+        depth = 0,
+        nest = 0,
+        too_deep = false,
+        builder = tree::new_builder([mov]src, tree::SCRIPT),
+        errors = {},
+    };
+};
+
+pro[exp] parse_bytes(bytes: vec[u8]): Parsed = {
+    var[mut] p: Parser = new_parser([mov]bytes);
+    script([mut, bor]p);
+    skip_trivia([mut, bor]p);
+    report_unclosed([mut, bor]p);
+    var errors: vec[diag::Diag] = settle_errors([bor]p.errors);
+    return { tree = tree::build([mov]p.builder), errors = [mov]errors };
+};
+
+pro[exp] parse(text: str): Parsed = {
+    return parse_bytes(.str_bytes(text));
+};
+
+fun[exp] is_clean(parsed[bor]: Parsed): bol = {
+    return .len(parsed.errors) == 0;
+};
+
+// Unfinished only when another line of input would finish every error.
+fun[exp] completeness(parsed[bor]: Parsed): int = {
+    var n: int = .len(parsed.errors);
+    if (n == 0) { return diag::COMPLETE; };
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (not parsed.errors[i].unfinished) { return diag::INVALID; };
+        i = i + 1;
+    };
+    return diag::UNFINISHED;
+};
+
+// The kind a run of text would have as a reserved word, or -1.
+fun reserved_kind(bytes[bor]: vec[u8], start: int, stop: int): int = {
+    var n: int = stop - start;
+    if (n > 8 or n == 0) { return -1; };
+    if (n == 1) {
+        if (bytes[start] == 33) { return tree::BANG; };
+        if (bytes[start] == 123) { return tree::L_BRACE; };
+        if (bytes[start] == 125) { return tree::R_BRACE; };
+        return -1;
+    };
+    if (n == 2) {
+        if (source::range_is(bytes, start, stop, "if")) { return tree::IF; };
+        if (source::range_is(bytes, start, stop, "fi")) { return tree::FI; };
+        if (source::range_is(bytes, start, stop, "in")) { return tree::IN; };
+        if (source::range_is(bytes, start, stop, "do")) { return tree::DO; };
+        if (source::range_is(bytes, start, stop, "[[")) { return tree::L_BRACKET_BRACKET; };
+        if (source::range_is(bytes, start, stop, "]]")) { return tree::R_BRACKET_BRACKET; };
+        return -1;
+    };
+    return tree::reserved_word(slice_bytes(bytes, start, stop));
+};
+
+fun slice_bytes(bytes[bor]: vec[u8], start: int, stop: int): str = {
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = start;
+    while (i < stop) {
+        out.push(bytes[i]);
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+// Turn what the lexer left open into errors, unless a rule already said so.
+pro report_unclosed(p[mut, bor]: Parser): non = {
+    var n: int = .len(p.unclosed);
+    if (n == 0) { return; };
+    var[mut] reported: vec[bol] = opener_marks([bor]p);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var open: lex::Unclosed = p.unclosed[i];
+        if (not reported[open.start]) {
+            reported[open.start] = true;
+            p.errors.push(unclosed_diag(open.opener, open.start));
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+// For every offset, whether an error already points at an opener there.
+fun opener_marks(p[bor]: Parser): vec[bol] = {
+    var[mut] marks: vec[bol] = {};
+    var size: int = p.starts[p.count] + 1;
+    marks.reserve(size);
+    var[mut] i: int = 0;
+    while (i < size) {
+        marks.push(false);
+        i = i + 1;
+    };
+    i = 0;
+    while (i < .len(p.errors)) {
+        var start: int = p.errors[i].opener.start;
+        if (start >= 0) { marks[start] = true; };
+        i = i + 1;
+    };
+    return marks;
+};
+
+fun unclosed_diag(opener: str, start: int): diag::Diag = {
+    var where_at: source::Span = source::span(start, start + .len(opener));
+    var[mut] found: diag::Diag = diag::new_diag(where_at, "this `" + opener + "` was never closed");
+    found.opener = where_at;
+    found.unfinished = true;
+    // Bash warns about a here-document the input ends inside, and runs it.
+    if (opener == "<<") {
+        found.message = "this here-document was delimited by the end of the input";
+        found.severity = diag::SEVERITY_WARNING;
+    };
+    return found;
+};
+
+// Errors in source order, each broken construct heard once.
+fun settle_errors(errors[bor]: vec[diag::Diag]): vec[diag::Diag] = {
+    var n: int = .len(errors);
+    var[mut] keys: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        keys.push(errors[i].span.start * 16777216 + i);
+        i = i + 1;
+    };
+    keys.sort();
+    var[mut] out: vec[diag::Diag] = {};
+    i = 0;
+    while (i < n) {
+        var found: diag::Diag = errors[.bit_and(keys[i], 16777215)];
+        if (not is_repeated([bor]out, [bor]found)) { out.push([mov]found); };
+        i = i + 1;
+    };
+    return out;
+};
+
+// Whether the same thing was said of the same opener. An error with an opener starts at it, so
+// only errors from one offset need comparing.
+fun is_repeated(seen[bor]: vec[diag::Diag], found[bor]: diag::Diag): bol = {
+    if (found.opener.start < 0) { return false; };
+    var[mut] i: int = .len(seen) - 1;
+    while (i >= 0 and seen[i].span.start == found.span.start) {
+        if (seen[i].opener.start == found.opener.start and seen[i].message == found.message) { return true; };
+        i = i - 1;
+    };
+    return false;
+};

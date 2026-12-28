@@ -1,0 +1,60 @@
+// Assignment subscripts, which run to their matching `]` whatever is inside.
+
+// The length of a name whose `[` the plain run after it would leave open, or -1.
+fun open_subscript(bytes[bor]: vec[u8], start: int): int = {
+    if (not source::is_name_start(source::char_at(bytes, start))) { return -1; };
+    var name: int = source::name_end(bytes, start);
+    if (source::byte_at(bytes, name) != 91) { return -1; };
+    var[mut] depth: int = 0;
+    var[mut] i: int = name;
+    while (i < .len(bytes)) {
+        var c: int = .widen(bytes[i]);
+        if (not is_plain(c)) { break; };
+        if (c == 91) { depth = depth + 1; }
+        else if (c == 93) { depth = depth - 1; };
+        if (depth == 0) { return -1; };
+        i = i + 1;
+    };
+    return name - start;
+};
+
+// Read the name before an assignment's open subscript, if one starts here.
+pro subscript_name(lx[mut, bor]: Lexer): bol = {
+    if (not lx.assign_ok) { return false; };
+    var start: int = lx.pos;
+    var length: int = open_subscript([bor]lx.bytes, start);
+    if (length < 0) { return false; };
+    lx.pos = start + length;
+    lx.subscript_next = true;
+    return true;
+};
+
+pro open_subscript_bracket(lx[mut, bor]: Lexer): bol = {
+    if (not lx.subscript_next) { return false; };
+    lx.subscript_next = false;
+    if (not eat_byte(lx, 91)) { return false; };
+    push_mode(lx, MODE_SUBSCRIPT);
+    return true;
+};
+
+pro subscript_piece(lx[mut, bor]: Lexer, depth: int): int = {
+    var c: int = peek([bor]lx);
+    if (c == 91) {
+        lx.pos = lx.pos + 1;
+        set_depth(lx, depth + 1);
+        return tree::L_BRACKET;
+    };
+    if (c == 93) {
+        lx.pos = lx.pos + 1;
+        if (depth == 0) { pop_mode(lx); }
+        else { set_depth(lx, depth - 1); };
+        return tree::R_BRACKET;
+    };
+    if (is_quoting(c)) { return word_piece(lx); };
+    while (lx.pos < lx.size) {
+        var b: int = .widen(lx.bytes[lx.pos]);
+        if (b == 91 or b == 93 or is_quoting(b)) { break; };
+        lx.pos = lx.pos + 1;
+    };
+    return tree::TEXT;
+};

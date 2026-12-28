@@ -1,0 +1,100 @@
+// Gathering the lexer's pieces back into words, joined by nothing but adjacency.
+
+// A backquote inside backquotes closes a substitution rather than starting a word.
+fun continues_word(p[bor]: Parser, kind: int): bol = {
+    if (kind < 0 or not tree::is_word_piece(kind)) { return false; };
+    return not (kind == tree::BACKTICK and p.backticks > 0);
+};
+
+fun at_word(p[bor]: Parser): bol = {
+    return continues_word(p, peek(p));
+};
+
+pro word(p[mut, bor]: Parser): non = {
+    start(p, tree::WORD);
+    word_rest(p);
+    finish(p);
+    return;
+};
+
+// Every remaining piece of the word already under construction.
+pro word_rest(p[mut, bor]: Parser): non = {
+    while (true) {
+        var kind: int = raw_kind([bor]p);
+        if (kind != tree::LINE_CONTINUATION and not continues_word([bor]p, kind)) { return; };
+        word_piece(p);
+    };
+    return;
+};
+
+pro word_piece(p[mut, bor]: Parser): non = {
+    var kind: int = raw_kind([bor]p);
+    var opens: bol = kind == tree::DOLLAR_PAREN or kind == tree::BACKTICK or kind == tree::PROC_SUB_IN
+    or kind == tree::PROC_SUB_OUT or kind == tree::DOLLAR_PAREN_PAREN or kind == tree::DOLLAR_BRACE;
+    if (not opens or not descend(p)) {
+        bump_raw(p);
+        return;
+    };
+    if (kind == tree::DOLLAR_PAREN) { substitution(p, tree::COMMAND_SUBSTITUTION, tree::R_PAREN, "$("); }
+    else if (kind == tree::PROC_SUB_IN) { substitution(p, tree::PROCESS_SUBSTITUTION, tree::R_PAREN, "<("); }
+    else if (kind == tree::PROC_SUB_OUT) { substitution(p, tree::PROCESS_SUBSTITUTION, tree::R_PAREN, ">("); }
+    else if (kind == tree::BACKTICK) { substitution(p, tree::COMMAND_SUBSTITUTION, tree::BACKTICK, "`"); }
+    else if (kind == tree::DOLLAR_PAREN_PAREN) { arithmetic_expansion(p); }
+    else { parameter_expansion(p); };
+    ascend(p);
+    return;
+};
+
+// A substitution, whose contents are a script in their own right.
+pro substitution(p[mut, bor]: Parser, node: int, closer: int, opener: str): non = {
+    var opened: int = position([bor]p);
+    open(p, node);
+    bump_raw(p);
+    if (closer == tree::BACKTICK) { p.backticks = p.backticks + 1; };
+    p.guards.push(closer);
+    command_list_until(p, closer);
+    p.guards.truncate(.len(p.guards) - 1);
+    if (closer == tree::BACKTICK) { p.backticks = p.backticks - 1; };
+    if (not eat(p, closer)) { unclosed(p, opener, opened, closer); };
+    finish(p);
+    return;
+};
+
+// `$((...))`, whose contents stay as text.
+pro arithmetic_expansion(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    open(p, tree::ARITHMETIC_EXPANSION);
+    bump_raw(p);
+    while (raw_kind([bor]p) == tree::TEXT) { bump_raw(p); };
+    if (not eat(p, tree::R_PAREN_R_PAREN)) { unclosed(p, "$((", opened, tree::R_PAREN_R_PAREN); };
+    finish(p);
+    return;
+};
+
+pro parameter_expansion(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    open(p, tree::PARAMETER_EXPANSION);
+    bump_raw(p);
+    while (true) {
+        var kind: int = raw_kind([bor]p);
+        if (kind < 0 or kind == tree::R_BRACE) { break; };
+        if (kind == tree::L_BRACKET) { subscript(p); }
+        else { word_piece(p); };
+    };
+    if (not eat(p, tree::R_BRACE)) { unclosed(p, "${", opened, tree::R_BRACE); };
+    finish(p);
+    return;
+};
+
+pro subscript(p[mut, bor]: Parser): non = {
+    open(p, tree::SUBSCRIPT);
+    bump_raw(p);
+    while (true) {
+        var kind: int = raw_kind([bor]p);
+        if (kind < 0 or kind == tree::R_BRACKET or kind == tree::R_BRACE) { break; };
+        word_piece(p);
+    };
+    eat(p, tree::R_BRACKET);
+    finish(p);
+    return;
+};

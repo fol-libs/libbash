@@ -1,0 +1,131 @@
+// Words, and the expansions written inside them.
+
+// What a piece of a word means: text, quoted text, a quote mark, or something the shell expands.
+con[exp] PIECE_LITERAL: int = 0;
+con[exp] PIECE_QUOTED: int = 1;
+con[exp] PIECE_ANSI_C: int = 2;
+con[exp] PIECE_DOUBLE_QUOTE: int = 3;
+con[exp] PIECE_PARAMETER: int = 4;
+con[exp] PIECE_EXPANSION: int = 5;
+con[exp] PIECE_COMMAND: int = 6;
+con[exp] PIECE_PROCESS: int = 7;
+con[exp] PIECE_ARITHMETIC: int = 8;
+con[exp] PIECE_TILDE: int = 9;
+
+typ[exp] Piece: rec = {
+    form: int,
+    id: int,
+};
+
+// The text a word stands for, when that is known without running anything.
+typ[exp] Literal: rec = {
+    known: bol,
+    text: str,
+};
+
+// A `$` that expands nothing and a stray brace are ordinary characters.
+fun piece_form(kind: int): int = {
+    if (kind == tree::TEXT or kind == tree::DOLLAR or kind == tree::R_BRACE) { return PIECE_LITERAL; };
+    if (kind == tree::SINGLE_QUOTED or kind == tree::ESCAPED) { return PIECE_QUOTED; };
+    if (kind == tree::ANSI_C_QUOTED) { return PIECE_ANSI_C; };
+    if (kind == tree::DOUBLE_QUOTE) { return PIECE_DOUBLE_QUOTE; };
+    if (kind == tree::DOLLAR_NAME or kind == tree::DOLLAR_SPECIAL) { return PIECE_PARAMETER; };
+    if (kind == tree::PARAMETER_EXPANSION) { return PIECE_EXPANSION; };
+    if (kind == tree::COMMAND_SUBSTITUTION) { return PIECE_COMMAND; };
+    if (kind == tree::PROCESS_SUBSTITUTION) { return PIECE_PROCESS; };
+    if (kind == tree::ARITHMETIC_EXPANSION) { return PIECE_ARITHMETIC; };
+    if (kind == tree::TILDE) { return PIECE_TILDE; };
+    return -1;
+};
+
+fun[exp] pieces(t[bor]: tree::Tree, word: int): vec[Piece] = {
+    var[mut] out: vec[Piece] = {};
+    var n: int = tree::child_count(t, word);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, word, i);
+        var form: int = piece_form(t.elems[c].kind);
+        if (form >= 0) {
+            var found: Piece = { form = form, id = c };
+            out.push(found);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+// Whether the shell would compute any part of a word.
+fun[exp] expands(t[bor]: tree::Tree, word: int): bol = {
+    var parts: vec[Piece] = pieces(t, word);
+    var n: int = .len(parts);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (parts[i].form >= PIECE_PARAMETER) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+// A word with its quoting removed. One that expands, or has `$'...'` in it, is not known.
+fun[exp] literal(t[bor]: tree::Tree, word: int): Literal = {
+    if (word < 0) { return { known = false, text = "" }; };
+    var[mut] text: str = "";
+    var parts: vec[Piece] = pieces(t, word);
+    var n: int = .len(parts);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var form: int = parts[i].form;
+        var id: int = parts[i].id;
+        if (form == PIECE_LITERAL) {
+            text = text + tree::element_text(t, id);
+        } else if (form == PIECE_QUOTED and t.elems[id].kind == tree::ESCAPED) {
+            text = text + trimmed(t, id, "\\", "");
+        } else if (form == PIECE_QUOTED) {
+            text = text + trimmed(t, id, "'", "'");
+        } else if (form != PIECE_DOUBLE_QUOTE) {
+            return { known = false, text = "" };
+        };
+        i = i + 1;
+    };
+    return { known = true, text = text };
+};
+
+// Whether a command substitution is written with backquotes.
+fun[exp] is_backticked(t[bor]: tree::Tree, substitution: int): bol = {
+    return tree::child_of(t, substitution, tree::BACKTICK) >= 0;
+};
+
+// Whether a process substitution is `<(...)` rather than `>(...)`.
+fun[exp] reads_from_command(t[bor]: tree::Tree, substitution: int): bol = {
+    return tree::child_of(t, substitution, tree::PROC_SUB_IN) >= 0;
+};
+
+fun text_or_empty(t[bor]: tree::Tree, id: int): str = {
+    if (id < 0) { return ""; };
+    return tree::element_text(t, id);
+};
+
+// The name in `${name...}`, or "".
+fun[exp] parameter_name(t[bor]: tree::Tree, expansion: int): str = {
+    return text_or_empty(t, tree::child_of(t, expansion, tree::TEXT));
+};
+
+// The operator in `${name:-word}`, or "".
+fun[exp] parameter_operator(t[bor]: tree::Tree, expansion: int): str = {
+    return text_or_empty(t, tree::child_of(t, expansion, tree::PARAM_OP));
+};
+
+// The subscript of an expansion or an assignment, or -1.
+fun[exp] subscript_of(t[bor]: tree::Tree, id: int): int = {
+    return tree::child_of(t, id, tree::SUBSCRIPT);
+};
+
+// What is between the brackets of a subscript.
+fun[exp] subscript_text(t[bor]: tree::Tree, subscript: int): str = {
+    return trimmed(t, subscript, "[", "]");
+};
+
+// What is between the parentheses of `$((...))`.
+fun[exp] expansion_expression(t[bor]: tree::Tree, expansion: int): str = {
+    return trimmed(t, expansion, "$((", "))");
+};

@@ -1,0 +1,144 @@
+// A typed view over the tree: lists, statements, chains and pipelines. Everything is an element
+// id, and -1 stands for a part that is not there.
+
+// The root's command list, or -1.
+fun[exp] script(t[bor]: tree::Tree): int = {
+    return tree::child_of(t, t.root, tree::COMMAND_LIST);
+};
+
+// The statements of a command list.
+fun[exp] items(t[bor]: tree::Tree, list: int): vec[int] = {
+    return tree::children_of(t, list, tree::LIST_ITEM);
+};
+
+fun[exp] script_items(t[bor]: tree::Tree): vec[int] = {
+    return items(t, script(t));
+};
+
+// Whether a node kind is a single command, rather than a chain or a pipeline of them.
+fun[exp] is_command(kind: int): bol = {
+    return kind == tree::SIMPLE_COMMAND or kind == tree::FUNCTION_DEF or is_compound(kind);
+};
+
+fun[exp] is_compound(kind: int): bol = {
+    return kind == tree::IF_COMMAND or is_loop(kind) or is_for(kind) or kind == tree::CASE_COMMAND
+    or kind == tree::SUBSHELL or kind == tree::GROUP or kind == tree::ARITH_COMMAND
+    or kind == tree::COPROC_COMMAND or kind == tree::COND_COMMAND;
+};
+
+fun[exp] is_loop(kind: int): bol = {
+    return kind == tree::WHILE_COMMAND or kind == tree::UNTIL_COMMAND;
+};
+
+// A loop over words or an arithmetic header; `select` reads the same way.
+fun[exp] is_for(kind: int): bol = {
+    return kind == tree::FOR_COMMAND or kind == tree::ARITH_FOR_COMMAND or kind == tree::SELECT_COMMAND;
+};
+
+// The first command directly inside a node, or -1.
+fun[exp] command_of(t[bor]: tree::Tree, id: int): int = {
+    if (id < 0) { return -1; };
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        if (is_command(t.elems[c].kind)) { return c; };
+        i = i + 1;
+    };
+    return -1;
+};
+
+// The first command list directly inside a node, or -1.
+fun[exp] list_of(t[bor]: tree::Tree, id: int): int = {
+    return tree::child_of(t, id, tree::COMMAND_LIST);
+};
+
+// The first word directly inside a node, or -1.
+fun[exp] word_of(t[bor]: tree::Tree, id: int): int = {
+    return tree::child_of(t, id, tree::WORD);
+};
+
+fun[exp] and_or_of(t[bor]: tree::Tree, item: int): int = {
+    return tree::child_of(t, item, tree::AND_OR_LIST);
+};
+
+fun[exp] pipeline_of(t[bor]: tree::Tree, item: int): int = {
+    return tree::child_of(t, item, tree::PIPELINE);
+};
+
+// The kind of what ended a statement: `;`, `&` or a newline, or -1 at the end of its list.
+fun[exp] terminator(t[bor]: tree::Tree, item: int): int = {
+    var n: int = tree::child_count(t, item);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var kind: int = tree::kind_of(t, tree::child(t, item, i));
+        if (kind == tree::SEMI or kind == tree::AMP or kind == tree::NEWLINE) { return kind; };
+        i = i + 1;
+    };
+    return -1;
+};
+
+fun[exp] is_background(t[bor]: tree::Tree, item: int): bol = {
+    return terminator(t, item) == tree::AMP;
+};
+
+// One side of a chain: the operator before it, -1 for the first, and its command or pipeline.
+typ[exp] Branch: rec = {
+    operator: int,
+    command: int,
+};
+
+fun[exp] branches(t[bor]: tree::Tree, chain: int): vec[Branch] = {
+    var[mut] out: vec[Branch] = {};
+    var[mut] operator: int = -1;
+    var n: int = tree::child_count(t, chain);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, chain, i);
+        var kind: int = t.elems[c].kind;
+        if (kind == tree::AND_AND or kind == tree::PIPE_PIPE) {
+            operator = kind;
+        } else if (is_command(kind) or kind == tree::PIPELINE) {
+            var found: Branch = { operator = operator, command = c };
+            out.push(found);
+            operator = -1;
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+// Whether a pipeline's status is inverted: an odd number of `!`.
+fun[exp] is_negated(t[bor]: tree::Tree, pipeline: int): bol = {
+    var bangs: vec[int] = tree::children_of(t, pipeline, tree::BANG);
+    return .bit_and(.len(bangs), 1) == 1;
+};
+
+fun[exp] is_timed(t[bor]: tree::Tree, pipeline: int): bol = {
+    return tree::child_of(t, pipeline, tree::TIME) >= 0;
+};
+
+fun[exp] pipeline_commands(t[bor]: tree::Tree, pipeline: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var n: int = tree::child_count(t, pipeline);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, pipeline, i);
+        if (is_command(t.elems[c].kind)) { out.push(c); };
+        i = i + 1;
+    };
+    return out;
+};
+
+// The text between a prefix and a suffix, dropping whichever of the two is there.
+fun trimmed(t[bor]: tree::Tree, id: int, prefix: str, suffix: str): str = {
+    var[mut] start: int = t.elems[id].start;
+    var[mut] stop: int = t.elems[id].stop;
+    if (source::range_is([bor]t.source.bytes, start, .min(stop, start + .len(prefix)), prefix)) {
+        start = start + .len(prefix);
+    };
+    if (source::range_is([bor]t.source.bytes, .max(start, stop - .len(suffix)), stop, suffix)) {
+        stop = stop - .len(suffix);
+    };
+    return source::slice([bor]t.source, start, stop);
+};

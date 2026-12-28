@@ -1,0 +1,246 @@
+// The typed view: reading a parsed script back as commands, words and expansions.
+
+// The first statement's only command.
+fun first_command(t[bor]: libbash::tree::Tree): int = {
+    var items: vec[int] = libbash::ast::script_items(t);
+    return libbash::ast::command_of(t, items[0]);
+};
+
+fun first_words(t[bor]: libbash::tree::Tree): str = {
+    var found: vec[int] = libbash::ast::words(t, first_command(t));
+    return literals_of(t, [bor]found);
+};
+
+// The name of the first command in a list.
+fun leads(t[bor]: libbash::tree::Tree, list: int): str = {
+    var items: vec[int] = libbash::ast::items(t, list);
+    if (.len(items) == 0) { return ""; };
+    return literal_of(t, libbash::ast::word_of(t, libbash::ast::command_of(t, items[0])));
+};
+
+pro two_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var items: vec[int] = libbash::ast::script_items(t);
+    bad = bad + expect_true("ast: a script walks to its commands", .len(items) == 2 and leads(t, libbash::ast::script(t)) == "echo");
+    return bad;
+};
+
+pro quoted_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    bad = bad + expect_none("ast: a word says whether it is known", same("echo plain ...", first_words(t), "echo|plain|?|quoted|a b|?|?"));
+    var arguments: vec[int] = libbash::ast::arguments(t, first_command(t));
+    bad = bad + expect_true("ast: a word says whether it expands", not libbash::ast::expands(t, arguments[0]) and libbash::ast::expands(t, arguments[1]) and not libbash::ast::expands(t, arguments[4]));
+    return bad;
+};
+
+pro jobs_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var each_job: vec[int] = libbash::ast::script_items(t);
+    bad = bad + expect_true("ast: a statement knows its terminator", libbash::ast::is_background(t, each_job[0]) and libbash::ast::terminator(t, each_job[1]) == libbash::tree::SEMI and libbash::ast::terminator(t, each_job[2]) < 0);
+    return bad;
+};
+
+pro words_and_statements(): int = {
+    var[mut] bad: int = 0;
+    var two: libbash::parse::Parsed = libbash::parse::parse("echo one\nls -l\n");
+    bad = bad + two_checks([bor]two.tree);
+    var quoted: libbash::parse::Parsed = libbash::parse::parse("echo plain \"$var\" 'quoted' a\\ b $'x' ~");
+    bad = bad + quoted_checks([bor]quoted.tree);
+    var jobs: libbash::parse::Parsed = libbash::parse::parse("a & b; c");
+    bad = bad + jobs_checks([bor]jobs.tree);
+    return bad;
+};
+
+pro path_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var command: int = first_command(t);
+    var sets: vec[int] = libbash::ast::assignments(t, command);
+    var value: str = literal_of(t, libbash::ast::word_of(t, sets[0]));
+    bad = bad + expect_true("ast: an assignment reads back its parts", libbash::ast::assignment_name(t, sets[0]) == "PATH" and libbash::ast::is_appending(t, sets[0]) and value == "/usr/bin");
+    bad = bad + expect_true("ast: a subscript is read without its brackets", libbash::ast::subscript_text(t, libbash::ast::subscript_of(t, sets[1])) == "$i" and not libbash::ast::is_appending(t, sets[1]));
+    var elements: vec[int] = libbash::ast::words(t, libbash::ast::array_of(t, sets[2]));
+    bad = bad + expect_true("ast: an array lists its elements", literals_of(t, [bor]elements) == "a|b|c");
+    return bad;
+};
+
+pro out_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var found: vec[int] = libbash::ast::redirects(t, first_command(t));
+    bad = bad + expect_true("ast: a redirection reads back its descriptor", libbash::ast::descriptor(t, found[0]) == 2 and libbash::ast::redirect_operator(t, found[0]) == libbash::tree::GREAT_AMP and libbash::ast::descriptor(t, found[1]) < 0 and libbash::ast::descriptor(t, found[4]) < 0);
+    bad = bad + expect_true("ast: a redirection reads back its target", literal_of(t, libbash::ast::word_of(t, found[1])) == "out" and libbash::ast::is_heredoc(t, found[3]) and not libbash::ast::is_heredoc(t, found[1]));
+    bad = bad + expect_true("ast: a descriptor can be a variable", libbash::ast::descriptor_variable(t, found[2]) == "fd" and libbash::ast::descriptor_variable(t, found[0]) == "");
+    return bad;
+};
+
+pro assignments_and_redirections(): int = {
+    var[mut] bad: int = 0;
+    var path: libbash::parse::Parsed = libbash::parse::parse("PATH+=/usr/bin a[$i]=x arr=(a b c) cmd");
+    bad = bad + path_checks([bor]path.tree);
+    var out: libbash::parse::Parsed = libbash::parse::parse("cmd 2>&1 >out {fd}>f <<E 99999999999>x\nE\n");
+    bad = bad + out_checks([bor]out.tree);
+    return bad;
+};
+
+pro chain_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var items: vec[int] = libbash::ast::script_items(t);
+    var sides: vec[libbash::ast::Branch] = libbash::ast::branches(t, libbash::ast::and_or_of(t, items[0]));
+    bad = bad + expect_true("ast: a chain pairs each side with its operator", .len(sides) == 3 and sides[0].operator < 0 and sides[1].operator == libbash::tree::AND_AND and sides[2].operator == libbash::tree::PIPE_PIPE);
+    bad = bad + expect_true("ast: a side of a chain can be a pipeline", libbash::tree::kind_of(t, sides[1].command) == libbash::tree::PIPELINE);
+    return bad;
+};
+
+pro timed_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var line: int = libbash::ast::pipeline_of(t, libbash::ast::script_items(t)[0]);
+    bad = bad + expect_true("ast: a pipeline reports its prefixes", libbash::ast::is_negated(t, line) and libbash::ast::is_timed(t, line) and .len(libbash::ast::pipeline_commands(t, line)) == 2);
+    return bad;
+};
+
+pro twice_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var line: int = libbash::ast::pipeline_of(t, libbash::ast::script_items(t)[0]);
+    bad = bad + expect_true("ast: two negations cancel", not libbash::ast::is_negated(t, line));
+    return bad;
+};
+
+pro chains_and_pipelines(): int = {
+    var[mut] bad: int = 0;
+    var chain: libbash::parse::Parsed = libbash::parse::parse("a && b | c || d");
+    bad = bad + chain_checks([bor]chain.tree);
+    var timed: libbash::parse::Parsed = libbash::parse::parse("! time a | b");
+    bad = bad + timed_checks([bor]timed.tree);
+    var twice: libbash::parse::Parsed = libbash::parse::parse("! ! false");
+    bad = bad + twice_checks([bor]twice.tree);
+    return bad;
+};
+
+pro tests_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var id: int = first_command(t);
+    var clauses: vec[int] = libbash::ast::elif_clauses(t, id);
+    var got: str = leads(t, libbash::ast::condition(t, id)) + leads(t, libbash::ast::then_branch(t, id))
+    + leads(t, libbash::ast::condition(t, clauses[0])) + leads(t, libbash::ast::then_branch(t, clauses[0]))
+    + leads(t, libbash::ast::else_branch(t, id));
+    bad = bad + expect_none("ast: an if reaches every branch", same("if", got, "abcde"));
+    return bad;
+};
+
+pro looped_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var id: int = first_command(t);
+    bad = bad + expect_true("ast: a loop has a condition and a body", libbash::tree::kind_of(t, id) == libbash::tree::UNTIL_COMMAND and leads(t, libbash::ast::condition(t, id)) == "a" and leads(t, libbash::ast::loop_body(t, id)) == "b");
+    return bad;
+};
+
+pro over_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var id: int = first_command(t);
+    var items: vec[int] = libbash::ast::for_items(t, id);
+    bad = bad + expect_true("ast: a for separates its variable from its items", literal_of(t, libbash::ast::for_variable(t, id)) == "i" and literals_of(t, [bor]items) == "a|b|c" and leads(t, libbash::ast::loop_body(t, id)) == "echo");
+    return bad;
+};
+
+pro chosen_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var arms: vec[int] = libbash::ast::case_items(t, first_command(t));
+    var matched: vec[int] = libbash::ast::patterns(t, arms[0]);
+    bad = bad + expect_true("ast: a case keeps each arm's patterns and terminator", literals_of(t, [bor]matched) == "a|b" and libbash::ast::arm_terminator(t, arms[0]) == libbash::tree::SEMI_SEMI and libbash::ast::arm_terminator(t, arms[1]) == libbash::tree::SEMI_AMP and libbash::ast::arm_terminator(t, arms[2]) == libbash::tree::SEMI_SEMI_AMP);
+    return bad;
+};
+
+pro greet_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var id: int = first_command(t);
+    bad = bad + expect_true("ast: a function reaches its name and body", literal_of(t, libbash::ast::word_of(t, id)) == "greet" and libbash::tree::kind_of(t, libbash::ast::command_of(t, id)) == libbash::tree::GROUP);
+    return bad;
+};
+
+pro compounds(): int = {
+    var[mut] bad: int = 0;
+    var tests: libbash::parse::Parsed = libbash::parse::parse("if a; then b; elif c; then d; else e; fi");
+    bad = bad + tests_checks([bor]tests.tree);
+    var looped: libbash::parse::Parsed = libbash::parse::parse("until a; do b; done");
+    bad = bad + looped_checks([bor]looped.tree);
+    var over: libbash::parse::Parsed = libbash::parse::parse("for i in a b c; { echo; }");
+    bad = bad + over_checks([bor]over.tree);
+    var chosen: libbash::parse::Parsed = libbash::parse::parse("case $x in a|b) one;; c) two;& *) three;;& esac");
+    bad = bad + chosen_checks([bor]chosen.tree);
+    var greet: libbash::parse::Parsed = libbash::parse::parse("greet() { echo hi; }");
+    bad = bad + greet_checks([bor]greet.tree);
+    return bad;
+};
+
+pro coprocess(text: str, name: str, kind: int): int = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return holds(text, is_coprocess([bor]parsed.tree, name, kind));
+};
+
+fun is_coprocess(t[bor]: libbash::tree::Tree, name: str, kind: int): bol = {
+    var id: int = first_command(t);
+    var word: int = libbash::ast::word_of(t, id);
+    var[mut] got: str = "";
+    if (word >= 0) { got = literal_of(t, word); };
+    return got == name and libbash::tree::kind_of(t, libbash::ast::command_of(t, id)) == kind;
+};
+
+pro coprocesses(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + coprocess("coproc cat file", "", libbash::tree::SIMPLE_COMMAND);
+    bad = bad + coprocess("coproc NAME cat", "", libbash::tree::SIMPLE_COMMAND);
+    bad = bad + coprocess("coproc { cat; }", "", libbash::tree::GROUP);
+    bad = bad + coprocess("coproc NAME { cat; }", "NAME", libbash::tree::GROUP);
+    bad = bad + coprocess("coproc W (cat)", "W", libbash::tree::SUBSHELL);
+    bad = bad + coprocess("coproc W while read l; do :; done", "W", libbash::tree::WHILE_COMMAND);
+    bad = bad + coprocess("coproc [[ -n x ]]", "", libbash::tree::COND_COMMAND);
+    bad = bad + coprocess("coproc cat > out 2>&1", "", libbash::tree::SIMPLE_COMMAND);
+    return expect_none("ast: a coprocess is named only before a compound command", bad);
+};
+
+fun first_arithmetic(t[bor]: libbash::tree::Tree): str = {
+    return libbash::ast::arithmetic_text(t, first_command(t));
+};
+
+pro arithmetic(text: str, want: str): int = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return same(text, first_arithmetic([bor]parsed.tree), want);
+};
+
+pro all_forms_checks(t[bor]: libbash::tree::Tree): int = {
+    var[mut] bad: int = 0;
+    var words: vec[int] = libbash::ast::arguments(t, first_command(t));
+    var[mut] ids: vec[int] = {};
+    var[mut] forms: str = "";
+    var[mut] i: int = 0;
+    while (i < .len(words)) {
+        var parts: vec[libbash::ast::Piece] = libbash::ast::pieces(t, words[i]);
+        ids.push(parts[0].id);
+        forms = forms + .int_to_str(parts[0].form);
+        i = i + 1;
+    };
+    bad = bad + expect_true("ast: pieces say what they are", forms == "58667");
+    bad = bad + expect_true("ast: a parameter expansion reads back its parts", libbash::ast::parameter_name(t, ids[0]) == "name" and libbash::ast::parameter_operator(t, ids[0]) == ":-" and libbash::ast::subscript_text(t, libbash::ast::subscript_of(t, ids[0])) == "1");
+    bad = bad + expect_true("ast: an arithmetic expansion reads back its text", libbash::ast::expansion_expression(t, ids[1]) == "1 + 2");
+    bad = bad + expect_true("ast: a substitution knows how it is written", not libbash::ast::is_backticked(t, ids[2]) and libbash::ast::is_backticked(t, ids[3]) and libbash::ast::reads_from_command(t, ids[4]) and leads(t, libbash::ast::list_of(t, ids[2])) == "ls");
+    return bad;
+};
+
+pro expansions(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + arithmetic("((1 || (1 && 1)))", "1 || (1 && 1)");
+    bad = bad + arithmetic("((x = 1 + (2)))", "x = 1 + (2)");
+    bad = bad + arithmetic("((($(echo 7) & 3) == 3))", "($(echo 7) & 3) == 3");
+    bad = bad + arithmetic("(( $(echo 3) > 5 ))", " $(echo 3) > 5 ");
+    bad = bad + arithmetic("(($(echo 1)))", "$(echo 1)");
+    bad = bad + arithmetic("((x = 1 << 2))", "x = 1 << 2");
+    bad = bad + arithmetic("(( i++ )) 2>/dev/null", " i++ ");
+    bad = bad + arithmetic("for ((i = (1); i < 3; i += (1))); do :; done", "i = (1); i < 3; i += (1)");
+    bad = expect_none("ast: arithmetic is read by its parentheses", bad);
+    var all_forms: libbash::parse::Parsed = libbash::parse::parse("echo ${name[1]:-fallback} $((1 + 2)) $(ls) `ls` <(gen)");
+    bad = bad + all_forms_checks([bor]all_forms.tree);
+    return bad;
+};
+
+pro view_suite(): int = {
+    return words_and_statements() + assignments_and_redirections() + chains_and_pipelines() + compounds() + coprocesses() + expansions();
+};

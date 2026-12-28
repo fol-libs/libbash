@@ -1,0 +1,132 @@
+// The pieces a word is made of; the parser joins the ones that touch.
+
+// Bytes that can sit inside a run of plain text. `}` ends a run.
+fun is_plain(c: int): bol = {
+    if (c < 0 or is_quoting(c) or c == 125 or c == 10 or is_blank(c)) { return false; };
+    return not starts_operator(c);
+};
+
+pro word_piece(lx[mut, bor]: Lexer): int = {
+    var c: int = peek([bor]lx);
+    if (c == 39) { return single_quoted(lx); };
+    if (c == 34) {
+        lx.pos = lx.pos + 1;
+        push_mode(lx, MODE_DOUBLE_QUOTED);
+        return tree::DOUBLE_QUOTE;
+    };
+    if (c == 92) { return escaped(lx); };
+    if (c == 96) { return backtick(lx); };
+    if (c == 36) { return dollar(lx); };
+    if (c == 126 and lx.at_word_start) { return tilde(lx); };
+    return plain_text(lx);
+};
+
+// A piece inside `"..."`, where a backslash escapes only `$`, `` ` ``, `"`, `\` and a newline.
+pro quoted_piece(lx[mut, bor]: Lexer): int = {
+    var c: int = peek([bor]lx);
+    if (c == 34) {
+        lx.pos = lx.pos + 1;
+        pop_mode(lx);
+        return tree::DOUBLE_QUOTE;
+    };
+    if (c == 36) { return dollar(lx); };
+    if (c == 96) { return backtick(lx); };
+    if (c == 92) {
+        var next: int = peek_ahead([bor]lx, 1);
+        if (next == 36 or next == 96 or next == 34 or next == 92 or next == 10) { return escaped(lx); };
+    };
+    bump(lx);
+    while (lx.pos < lx.size) {
+        var b: int = .widen(lx.bytes[lx.pos]);
+        if (b == 34 or b == 36 or b == 96 or b == 92) { break; };
+        lx.pos = lx.pos + 1;
+    };
+    return tree::TEXT;
+};
+
+// Either end of a backquote substitution. A `[[` left open inside one does not keep it open.
+pro backtick(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    while (mode_kind([bor]lx) == MODE_COND and inside_backtick([bor]lx)) { pop_mode(lx); };
+    if (mode_kind([bor]lx) == MODE_BACKTICK) { pop_mode(lx); }
+    else { push_mode(lx, MODE_BACKTICK); };
+    return tree::BACKTICK;
+};
+
+pro single_quoted(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    while (lx.pos < lx.size and lx.bytes[lx.pos] != 39) { lx.pos = lx.pos + 1; };
+    if (not eat_byte(lx, 39)) { note_open_token(lx, "'"); };
+    return tree::SINGLE_QUOTED;
+};
+
+pro escaped(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    bump(lx);
+    return tree::ESCAPED;
+};
+
+pro tilde(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    while (lx.pos < lx.size) {
+        var before: int = lx.pos;
+        eat_name(lx);
+        var c: int = peek([bor]lx);
+        if (c == 45 or c == 43 or c == 46) { lx.pos = lx.pos + 1; };
+        if (lx.pos == before) { break; };
+    };
+    return tree::TILDE;
+};
+
+pro plain_text(lx[mut, bor]: Lexer): int = {
+    var in_brace: bol = mode_kind([bor]lx) == MODE_BRACE;
+    var begins_word: bol = lx.at_word_start;
+    if (open_subscript_bracket(lx)) { return tree::L_BRACKET; };
+    if (begins_word and not in_brace and subscript_name(lx)) { return tree::TEXT; };
+    var start: int = lx.pos;
+    bump(lx);
+    while (lx.pos < lx.size) {
+        var c: int = .widen(lx.bytes[lx.pos]);
+        if (not is_plain(c) or (in_brace and c == 93)) { break; };
+        lx.pos = lx.pos + 1;
+    };
+    if (peek([bor]lx) == 40 and opens_extglob([bor]lx, start, begins_word)) {
+        lx.pos = lx.pos + 1;
+        push_mode(lx, MODE_EXTGLOB);
+    };
+    return tree::TEXT;
+};
+
+// Whether the run just read ends in an extglob operator with its `(` next.
+// Where a command or test term starts, `!(` is negation and a parenthesis instead.
+fun opens_extglob(lx[bor]: Lexer, start: int, begins_word: bol): bol = {
+    var last: int = .widen(lx.bytes[lx.pos - 1]);
+    if (last == 63 or last == 42 or last == 43 or last == 64) { return true; };
+    if (last != 33) { return false; };
+    var negates: bol = (lx.command_can_start and not lx.pattern_next) or at_test_term(lx);
+    return not (begins_word and lx.pos - start == 1 and negates);
+};
+
+// A piece inside an extglob group, where blanks and `|` belong to the pattern.
+pro extglob_piece(lx[mut, bor]: Lexer, depth: int): int = {
+    var c: int = peek([bor]lx);
+    if (c == 41) {
+        lx.pos = lx.pos + 1;
+        if (depth == 0) { pop_mode(lx); }
+        else { set_depth(lx, depth - 1); };
+        return tree::TEXT;
+    };
+    if (c == 40) {
+        lx.pos = lx.pos + 1;
+        set_depth(lx, depth + 1);
+        return tree::TEXT;
+    };
+    if (is_quoting(c)) { return word_piece(lx); };
+    bump(lx);
+    while (lx.pos < lx.size) {
+        var b: int = .widen(lx.bytes[lx.pos]);
+        if (b == 40 or b == 41 or is_quoting(b)) { break; };
+        lx.pos = lx.pos + 1;
+    };
+    return tree::TEXT;
+};

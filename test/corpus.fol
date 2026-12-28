@@ -1,0 +1,110 @@
+// The lexer, parser and formatter over a directory of real scripts. Runs when LIBBASH_CORPUS names one:
+//
+//     LIBBASH_CORPUS=/path/to/scripts oslo make test
+
+typ Tally: rec = {
+    names: vec[str],
+    counts: vec[int],
+};
+
+pro add_to(tally[mut, bor]: Tally, name: str): non = {
+    var[mut] i: int = 0;
+    while (i < .len(tally.names)) {
+        if (tally.names[i] == name) {
+            tally.counts[i] = tally.counts[i] + 1;
+            return;
+        };
+        i = i + 1;
+    };
+    tally.names.push(name);
+    tally.counts.push(1);
+    return;
+};
+
+// Print up to a number of entries, the most frequent first.
+pro print_tally(title: str, tally[mut, bor]: Tally, most: int): non = {
+    if (.len(tally.names) == 0) { return; };
+    std::io::echo_str(title);
+    var[mut] shown: int = 0;
+    while (shown < most) {
+        var[mut] best: int = -1;
+        var[mut] i: int = 0;
+        while (i < .len(tally.counts)) {
+            if (tally.counts[i] > 0 and (best < 0 or tally.counts[i] > tally.counts[best])) { best = i; };
+            i = i + 1;
+        };
+        if (best < 0) { return; };
+        std::io::echo_str("  " + .int_to_str(tally.counts[best]) + "  " + tally.names[best]);
+        tally.counts[best] = 0;
+        shown = shown + 1;
+    };
+    return;
+};
+
+// Every .sh and .bash file under a directory.
+pro shell_scripts(dir: str, out[mut, bor]: vec[str]): non = {
+    var names: vec[str] = .dir_entries(dir);
+    var[mut] i: int = 0;
+    while (i < .len(names)) {
+        var path: str = std::path::join(dir, names[i]);
+        if (.is_dir(path)) { shell_scripts(path, out); }
+        else if (std::strn::ends_with(path, ".sh") or std::strn::ends_with(path, ".bash")) { out.push(path); };
+        i = i + 1;
+    };
+    return;
+};
+
+pro count_kinds(text: str, tally[mut, bor]: Tally): non = {
+    var lexing: libbash::lex::Lexing = libbash::lex::lex(text);
+    var[mut] i: int = 0;
+    while (i < .len(lexing.tokens)) {
+        add_to(tally, libbash::tree::kind_name(lexing.tokens[i].kind));
+        i = i + 1;
+    };
+    return;
+};
+
+pro corpus_suite(): int = {
+    var root: str = std::os::env("LIBBASH_CORPUS");
+    if (root == "") { return 0; };
+    var[mut] paths: vec[str] = {};
+    shell_scripts(root, [mut, bor]paths);
+    if (.len(paths) == 0) { return expect_true("corpus: no .sh or .bash files under " + root, false); };
+    var[mut] kinds_seen: Tally = { names = {}, counts = {} };
+    var[mut] said: Tally = { names = {}, counts = {} };
+    var[mut] complained: Tally = { names = {}, counts = {} };
+    var[mut] bad: int = 0;
+    var[mut] clean: int = 0;
+    var[mut] settled: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(paths)) {
+        var bytes: vec[u8] = .read_bytes(paths[i]);
+        if (.bytes_valid_utf8(bytes)) {
+            var text: str = .str_from_bytes(bytes);
+            var broken: str = broken_rule(text);
+            if (broken != "") {
+                std::io::echo_str("  " + paths[i] + ": " + broken);
+                bad = bad + 1;
+            };
+            count_kinds(text, [mut, bor]kinds_seen);
+            if (is_clean(text)) {
+                clean = clean + 1;
+                if (formatted(text) == text) { settled = settled + 1; };
+            } else {
+                var all_said: vec[str] = std::strn::split(messages(text), "|");
+                var[mut] k: int = 0;
+                while (k < .len(all_said)) {
+                    add_to([mut, bor]said, all_said[k]);
+                    add_to([mut, bor]complained, paths[i]);
+                    k = k + 1;
+                };
+            };
+        };
+        i = i + 1;
+    };
+    print_tally("tokens:", [mut, bor]kinds_seen, 100);
+    print_tally("what was said:", [mut, bor]said, 15);
+    print_tally("files, worst first:", [mut, bor]complained, 15);
+    std::io::echo_str(.int_to_str(clean) + " of " + .int_to_str(.len(paths)) + " scripts parsed with nothing to report, " + .int_to_str(settled) + " already formatted");
+    return expect_none("corpus: every script keeps the rules", bad);
+};

@@ -1,0 +1,144 @@
+// The buffer a formatter writes into. Separators are requested, and settled when text arrives.
+
+pro indent(f[mut, bor]: Fmt): non = {
+    f.depth = f.depth + 1;
+    return;
+};
+
+pro dedent(f[mut, bor]: Fmt): non = {
+    f.depth = .max(0, f.depth - 1);
+    return;
+};
+
+pro put_space(f[mut, bor]: Fmt): non = {
+    f.space = true;
+    return;
+};
+
+// End the line, unless nothing has been written on it.
+pro put_line(f[mut, bor]: Fmt): non = {
+    if (f.started and not f.line_empty) { f.breaks = .max(f.breaks, 1); };
+    f.space = false;
+    return;
+};
+
+// End the line, or stay on one that has a here-document body to come, ending its statement.
+pro put_break(f[mut, bor]: Fmt): non = {
+    if (not f.awaiting or is_breaking([bor]f)) {
+        put_line(f);
+        return;
+    };
+    if (f.ended) { push(f, ";"); };
+    put_space(f);
+    return;
+};
+
+// End the line and leave one blank line after it.
+pro put_blank(f[mut, bor]: Fmt): non = {
+    if (f.started) {
+        if (f.line_empty) { f.breaks = 1; }
+        else { f.breaks = 2; };
+    };
+    f.space = false;
+    return;
+};
+
+fun is_breaking(f[bor]: Fmt): bol = {
+    return f.breaks > 0 or f.line_empty;
+};
+
+fun ends_line(f[bor]: Fmt): bol = {
+    var n: int = .len(f.text);
+    return n > 0 and f.text[n - 1] == 10;
+};
+
+// Whether the text ends in a backslash that would escape a newline written after it.
+fun ends_escaping(f[bor]: Fmt): bol = {
+    if (is_breaking(f)) { return false; };
+    var[mut] escaping: bol = false;
+    var[mut] i: int = .len(f.text) - 1;
+    while (i >= 0 and f.text[i] == 92) {
+        escaping = not escaping;
+        i = i - 1;
+    };
+    return escaping;
+};
+
+// Write whatever separator is owed before the next text.
+pro settle(f[mut, bor]: Fmt): non = {
+    f.background = false;
+    f.ended = false;
+    if (not f.started) {
+        f.started = true;
+        f.breaks = 0;
+        f.space = false;
+    };
+    if (f.breaks > 0) {
+        while (f.breaks > 0) {
+            f.text.push(10);
+            f.breaks = f.breaks - 1;
+        };
+        f.line_empty = true;
+        f.space = false;
+    };
+    if (f.line_empty) {
+        var width: int = .len(f.unit);
+        var[mut] i: int = 0;
+        while (i < f.depth * width) {
+            var b: u8 = f.unit[i - (i / width) * width];
+            f.text.push(b);
+            i = i + 1;
+        };
+        f.line_empty = false;
+    } else if (f.space) {
+        f.text.push(32);
+    };
+    f.space = false;
+    return;
+};
+
+pro push_range(f[mut, bor]: Fmt, bytes[bor]: vec[u8], start: int, stop: int): non = {
+    if (start >= stop) { return; };
+    settle(f);
+    source::push_range([mut, bor]f.text, bytes, start, stop);
+    return;
+};
+
+pro push(f[mut, bor]: Fmt, text: str): non = {
+    settle(f);
+    source::push_text([mut, bor]f.text, text);
+    return;
+};
+
+// End a statement with a `;`, unless an `&` or a line break has ended it.
+pro end_statement(f[mut, bor]: Fmt): non = {
+    if (is_breaking([bor]f)) { return; };
+    if (not f.background) { push(f, ";"); };
+    put_space(f);
+    return;
+};
+
+// Write bytes that must all survive, starting in column zero. They carry their own newlines.
+pro verbatim_block(f[mut, bor]: Fmt, bytes[bor]: vec[u8], start: int, stop: int): non = {
+    if (not f.started) { f.started = true; }
+    else if (not f.line_empty or f.breaks > 0) { f.text.push(10); };
+    f.breaks = 0;
+    f.space = false;
+    f.ended = false;
+    f.awaiting = false;
+    source::push_range([mut, bor]f.text, bytes, start, stop);
+    f.line_empty = ends_line([bor]f);
+    return;
+};
+
+// The end of a range once blanks before it are left out.
+fun trimmed_end(bytes[bor]: vec[u8], start: int, stop: int): int = {
+    var[mut] last: int = stop;
+    while (last > start) {
+        var[mut] lead: int = last - 1;
+        while (lead > start and not source::is_boundary(bytes, lead)) { lead = lead - 1; };
+        if (not source::is_space(source::char_at(bytes, lead))) { return last; };
+        last = lead;
+    };
+    return last;
+};

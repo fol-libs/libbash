@@ -1,0 +1,18 @@
+// Test suite for libbash: sources and trees, the lexer, the parser, the typed view and the formatter.
+
+pro[] main(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + expect_true("app: help text names the program", std::strn::contains(libbash::app::help_text(), "libbash"));
+    bad = bad + expect_true("app: version text includes the version", std::strn::contains(libbash::app::version_text(), libbash::app::VERSION));
+    bad = bad + tree_suite();
+    bad = bad + lexer_suite();
+    bad = bad + parser_suite();
+    bad = bad + view_suite();
+    bad = bad + format_suite();
+    bad = bad + pieces_suite();
+    bad = bad + sweep_suite();
+    bad = bad + cli_suite();
+    bad = bad + corpus_suite();
+    std::io::echo_str("failures: " + .int_to_str(bad));
+    return bad;
+};

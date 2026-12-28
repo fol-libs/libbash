@@ -1,0 +1,59 @@
+// Indented rendering of a tree: `Kind@start..stop`, with token text quoted after it.
+
+use std: pkg = {"std"};
+
+// Quote a range the way Rust's debug formatter does: controls and invisible marks escaped.
+pro[exp] push_quoted(out[mut, bor]: vec[u8], bytes[bor]: vec[u8], start: int, stop: int): non = {
+    out.push(34);
+    var[mut] i: int = start;
+    while (i < stop) {
+        var c: int = source::char_at(bytes, i);
+        var width: int = source::char_width(source::byte_at(bytes, i));
+        if (c == 34) { source::push_text(out, "\\\""); }
+        else if (c == 92) { source::push_text(out, "\\\\"); }
+        else if (c == 10) { source::push_text(out, "\\n"); }
+        else if (c == 13) { source::push_text(out, "\\r"); }
+        else if (c == 9) { source::push_text(out, "\\t"); }
+        else if (c == 0) { source::push_text(out, "\\0"); }
+        else if (c >= 32 and c < 127) { out.push(bytes[i]); }
+        else if (c <= 160 or source::is_space(c) or .chr_width(std::chars::from_code(c)) == 0) {
+            source::push_text(out, "\\u{" + std::fmt::to_hex(c) + "}");
+        } else {
+            source::push_range(out, bytes, i, i + width);
+        };
+        i = i + width;
+    };
+    out.push(34);
+    return;
+};
+
+pro dump_element(t[bor]: Tree, id: int, depth: int, out[mut, bor]: vec[u8]): non = {
+    var[mut] i: int = 0;
+    while (i < depth) {
+        out.push(32);
+        out.push(32);
+        i = i + 1;
+    };
+    source::push_text(out, kind_name(t.elems[id].kind) + "@" + source::span_text(span_of(t, id)));
+    if (not element_is_node(t, id)) {
+        out.push(32);
+        var own: source::Span = span_of(t, id);
+        push_quoted(out, [bor]t.source.bytes, own.start, own.stop);
+        out.push(10);
+        return;
+    };
+    out.push(10);
+    var n: int = child_count(t, id);
+    i = 0;
+    while (i < n) {
+        dump_element(t, child(t, id, i), depth + 1, out);
+        i = i + 1;
+    };
+    return;
+};
+
+pro[exp] dump(t[bor]: Tree): str = {
+    var[mut] out: vec[u8] = {};
+    dump_element(t, t.root, 0, [mut, bor]out);
+    return .str_from_bytes(out);
+};

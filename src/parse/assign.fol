@@ -1,0 +1,205 @@
+// Assignments, which the lexer leaves as one run of text, and function definitions.
+
+// Where the operator of an assignment is: its token, its offset in that token, and its width.
+typ Split: rec = {
+    token: int,
+    offset: int,
+    width: int,
+};
+
+fun no_split(): Split = {
+    return { token = -1, offset = 0, width = 0 };
+};
+
+// The width of `=` or `+=` at an offset, or 0.
+fun assign_width(bytes[bor]: vec[u8], from: int, stop: int): int = {
+    if (from >= stop) { return 0; };
+    if (bytes[from] == 61) { return 1; };
+    if (bytes[from] == 43 and from + 1 < stop and bytes[from + 1] == 61) { return 2; };
+    return 0;
+};
+
+// The operator of `name=value`, `name+=value` or `name[...]=value` written in one run of text.
+// What is between the brackets is skipped, not checked. The offset is -1 for an ordinary word.
+fun split_text(bytes[bor]: vec[u8], start: int, stop: int): int = {
+    if (start >= stop or not source::is_name_start(source::char_at(bytes, start))) { return -1; };
+    var[mut] nested: int = 0;
+    var[mut] i: int = start;
+    while (i < stop) {
+        var c: int = source::char_at(bytes, i);
+        if (c == 91) { nested = nested + 1; }
+        else if (nested > 0) {
+            if (c == 93) { nested = nested - 1; };
+        } else if (assign_width(bytes, i, stop) > 0) {
+            return i - start;
+        } else if (not source::is_name_char(c)) {
+            return -1;
+        };
+        i = i + source::char_width(source::byte_at(bytes, i));
+    };
+    return -1;
+};
+
+fun is_name(p[bor]: Parser, index: int): bol = {
+    var start: int = p.starts[index];
+    var stop: int = p.starts[index + 1];
+    if (not source::is_name_start(source::char_at([bor]p.builder.source.bytes, start))) { return false; };
+    return source::name_end([bor]p.builder.source.bytes, start) >= stop;
+};
+
+fun find_split(p[bor]: Parser): Split = {
+    var index: int = significant(p, 0);
+    if (kind_from(p, index) != tree::TEXT) { return no_split(); };
+    var start: int = p.starts[index];
+    var stop: int = p.starts[index + 1];
+    var offset: int = split_text([bor]p.builder.source.bytes, start, stop);
+    if (offset >= 0) {
+        var width: int = assign_width([bor]p.builder.source.bytes, start + offset, stop);
+        return { token = index, offset = offset, width = width };
+    };
+    return find_subscript_split(p, index);
+};
+
+// The operator after a subscript the lexer read in pieces, as in `a[$i]=x`.
+fun find_subscript_split(p[bor]: Parser, index: int): Split = {
+    if (kind_from(p, index + 1) != tree::L_BRACKET or not is_name(p, index)) { return no_split(); };
+    var[mut] nested: int = 0;
+    var[mut] i: int = index + 1;
+    while (i < p.count) {
+        var kind: int = p.tokens[i].kind;
+        if (kind == tree::L_BRACKET) { nested = nested + 1; }
+        else if (kind == tree::R_BRACKET) {
+            nested = nested - 1;
+            if (nested == 0) {
+                if (kind_from(p, i + 1) != tree::TEXT) { return no_split(); };
+                var start: int = p.starts[i + 1];
+                var stop: int = p.starts[i + 2];
+                var width: int = assign_width([bor]p.builder.source.bytes, start, stop);
+                if (width == 0) { return no_split(); };
+                return { token = i + 1, offset = 0, width = width };
+            };
+        };
+        i = i + 1;
+    };
+    return no_split();
+};
+
+fun at_assignment(p[bor]: Parser): bol = {
+    var split: Split = find_split(p);
+    return split.token >= 0;
+};
+
+pro assignment(p[mut, bor]: Parser): non = {
+    var index: int = significant([bor]p, 0);
+    var split: Split = find_split([bor]p);
+    start(p, tree::ASSIGNMENT);
+    if (split.token == index) {
+        name_slices(p, split.offset);
+    } else {
+        bump(p);
+        open(p, tree::SUBSCRIPT);
+        while (p.pos < split.token) { word_piece(p); };
+        finish(p);
+    };
+    var[mut] operator: int = tree::EQUAL;
+    if (split.width == 2) { operator = tree::PLUS_EQUAL; };
+    bump_slice(p, operator, split.width);
+    var left: int = p.tokens[split.token].length - split.offset - split.width;
+    assignment_value(p, left);
+    finish(p);
+    return;
+};
+
+// The name, and the subscript if one was written in the same run, as a node of its own.
+pro name_slices(p[mut, bor]: Parser, width: int): non = {
+    var begin: int = p.starts[p.pos];
+    var[mut] bracket: int = 0;
+    while (bracket < width and p.builder.source.bytes[begin + bracket] != 91) { bracket = bracket + 1; };
+    if (bracket == width or p.builder.source.bytes[begin + width - 1] != 93) {
+        bump_slice(p, tree::TEXT, width);
+        return;
+    };
+    bump_slice(p, tree::TEXT, bracket);
+    open(p, tree::SUBSCRIPT);
+    bump_slice(p, tree::L_BRACKET, 1);
+    bump_slice(p, tree::TEXT, width - bracket - 2);
+    bump_slice(p, tree::R_BRACKET, 1);
+    finish(p);
+    return;
+};
+
+// The value; `left` is how much of it is in the operator's own token.
+pro assignment_value(p[mut, bor]: Parser, left: int): non = {
+    if (left > 0) {
+        open(p, tree::WORD);
+        bump_slice(p, tree::TEXT, left);
+        end_token(p);
+        word_rest(p);
+        finish(p);
+        return;
+    };
+    end_token(p);
+    var kind: int = raw_kind([bor]p);
+    if (kind == tree::L_PAREN) {
+        array_value(p);
+    } else if (kind >= 0 and tree::is_word_piece(kind)) {
+        word(p);
+    } else {
+        open(p, tree::WORD);
+        finish(p);
+    };
+    return;
+};
+
+// `(a b c)` on the right of an assignment.
+pro array_value(p[mut, bor]: Parser): non = {
+    start(p, tree::ARRAY_VALUE);
+    var opened: int = position([bor]p);
+    bump(p);
+    skip_newlines(p);
+    var[mut] before: int = -1;
+    while (p.pos != before and not at_end([bor]p) and not sees([bor]p, tree::R_PAREN)) {
+        before = p.pos;
+        if (at_word([bor]p)) { word(p); }
+        else { bump(p); };
+        if (p.pos != before) { skip_newlines(p); };
+    };
+    if (not eat(p, tree::R_PAREN)) {
+        complain_unclosed(p, "this array value was never closed", 1, opened, tree::R_PAREN);
+    };
+    finish(p);
+    return;
+};
+
+fun at_function_definition(p[bor]: Parser): bol = {
+    if (at_keyword(p, tree::FUNCTION)) { return true; };
+    var index: int = significant(p, 0);
+    if (kind_from(p, index) != tree::TEXT) { return false; };
+    if (peek_nth(p, 1) != tree::L_PAREN or peek_nth(p, 2) != tree::R_PAREN) { return false; };
+    // `x=()` is an empty array.
+    var[mut] i: int = p.starts[index];
+    while (i < p.starts[index + 1]) {
+        if (p.builder.source.bytes[i] == 61) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+pro function_definition(p[mut, bor]: Parser): non = {
+    start(p, tree::FUNCTION_DEF);
+    if (eat_keyword(p, tree::FUNCTION)) {
+        if (at_word([bor]p)) { word(p); }
+        else { complain(p, "`function` needs a name"); };
+        if (eat(p, tree::L_PAREN)) { eat(p, tree::R_PAREN); };
+    } else {
+        word(p);
+        eat(p, tree::L_PAREN);
+        if (not eat(p, tree::R_PAREN)) {
+            complain(p, "a function definition is written `name() { ... }`");
+        };
+    };
+    skip_newlines(p);
+    command(p);
+    finish(p);
+    return;
+};

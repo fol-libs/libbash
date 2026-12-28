@@ -1,0 +1,136 @@
+// Reading head and mode stack.
+
+fun peek(lx[bor]: Lexer): int = {
+    if (lx.pos >= lx.size) { return -1; };
+    return .widen(lx.bytes[lx.pos]);
+};
+
+fun peek_ahead(lx[bor]: Lexer, n: int): int = {
+    if (lx.pos + n >= lx.size) { return -1; };
+    return .widen(lx.bytes[lx.pos + n]);
+};
+
+fun byte_of(lx[bor]: Lexer, i: int): int = {
+    return .widen(lx.bytes[i]);
+};
+
+fun starts_with(lx[bor]: Lexer, text: str): bol = {
+    var n: int = .len(text);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (peek_ahead(lx, i) != .str_byte(text, i)) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+// Move past one whole character.
+pro bump(lx[mut, bor]: Lexer): non = {
+    if (lx.pos >= lx.size) { return; };
+    var width: int = source::char_width(.widen(lx.bytes[lx.pos]));
+    lx.pos = .min(lx.pos + width, lx.size);
+    return;
+};
+
+pro eat_byte(lx[mut, bor]: Lexer, c: int): bol = {
+    if (peek([bor]lx) != c) { return false; };
+    lx.pos = lx.pos + 1;
+    return true;
+};
+
+pro eat_name(lx[mut, bor]: Lexer): non = {
+    var start: int = lx.pos;
+    lx.pos = source::name_end([bor]lx.bytes, start);
+    return;
+};
+
+fun is_blank(c: int): bol = {
+    return c == 32 or c == 9 or c == 13;
+};
+
+// Bytes that quote or expand: `'`, `"`, `\`, `` ` ``, `$`.
+fun is_quoting(c: int): bol = {
+    return c == 39 or c == 34 or c == 92 or c == 96 or c == 36;
+};
+
+// Whether the token being read is exactly this text.
+fun token_is(lx[bor]: Lexer, text: str): bol = {
+    var start: int = lx.token_start;
+    var stop: int = lx.pos;
+    return source::range_is([bor]lx.bytes, start, stop, text);
+};
+
+fun mode_kind(lx[bor]: Lexer): int = {
+    return lx.modes[.len(lx.modes) - 1].kind;
+};
+
+fun inside_backtick(lx[bor]: Lexer): bol = {
+    var n: int = .len(lx.modes);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (lx.modes[i].kind == MODE_BACKTICK) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+pro push_mode(lx[mut, bor]: Lexer, kind: int): non = {
+    if (holds_commands(kind)) {
+        lx.command_can_start = true;
+        lx.pattern_next = false;
+        lx.saved_assigns.push(lx.word_assigns);
+        lx.assign_ok = true;
+        lx.word_assigns = false;
+    };
+    var mode: Mode = make_mode(kind, lx.token_start);
+    lx.modes.push(mode);
+    return;
+};
+
+// Leave the innermost mode; the outermost cannot be left.
+pro pop_mode(lx[mut, bor]: Lexer): non = {
+    var top: int = .len(lx.modes) - 1;
+    if (top < 1) { return; };
+    var kind: int = lx.modes[top].kind;
+    lx.modes.truncate(top);
+    if (holds_commands(kind)) {
+        var saved: int = .len(lx.saved_assigns) - 1;
+        lx.word_assigns = lx.saved_assigns[saved];
+        lx.saved_assigns.truncate(saved);
+    };
+    return;
+};
+
+pro set_depth(lx[mut, bor]: Lexer, depth: int): non = {
+    var top: int = .len(lx.modes) - 1;
+    lx.modes[top].depth = depth;
+    return;
+};
+
+pro set_stage(lx[mut, bor]: Lexer, stage: int): non = {
+    var top: int = .len(lx.modes) - 1;
+    if (lx.modes[top].kind == MODE_BRACE) { lx.modes[top].stage = stage; };
+    return;
+};
+
+// Adjust the innermost command substitution's parenthesis and `case` counters.
+pro bump_sub(lx[mut, bor]: Lexer, depth: int, cases: int): non = {
+    var top: int = .len(lx.modes) - 1;
+    if (lx.modes[top].kind != MODE_COMMAND_SUB) { return; };
+    lx.modes[top].depth = .max(0, lx.modes[top].depth + depth);
+    lx.modes[top].cases = .max(0, lx.modes[top].cases + cases);
+    return;
+};
+
+// Record that the token being read never closed.
+pro note_open_token(lx[mut, bor]: Lexer, opener: str): non = {
+    var start: int = lx.token_start;
+    note_unclosed(lx, opener, start);
+    return;
+};
+
+pro note_unclosed(lx[mut, bor]: Lexer, opener: str, start: int): non = {
+    var open: Unclosed = { opener = opener, start = start };
+    lx.unclosed.push(open);
+    return;
+};

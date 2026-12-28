@@ -1,0 +1,106 @@
+// Simple commands and the parts that can hang off any command.
+
+fun[exp] assignments(t[bor]: tree::Tree, command: int): vec[int] = {
+    return tree::children_of(t, command, tree::ASSIGNMENT);
+};
+
+// The words directly inside a node: a command's name and arguments, or an array's elements.
+fun[exp] words(t[bor]: tree::Tree, id: int): vec[int] = {
+    return tree::children_of(t, id, tree::WORD);
+};
+
+fun[exp] redirects(t[bor]: tree::Tree, command: int): vec[int] = {
+    return tree::children_of(t, command, tree::REDIRECT);
+};
+
+fun without_first(found: vec[int]): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var n: int = .len(found);
+    var[mut] i: int = 1;
+    while (i < n) {
+        out.push(found[i]);
+        i = i + 1;
+    };
+    return out;
+};
+
+// The words after the command's name.
+fun[exp] arguments(t[bor]: tree::Tree, command: int): vec[int] = {
+    return without_first(words(t, command));
+};
+
+fun[exp] assignment_name(t[bor]: tree::Tree, assignment: int): str = {
+    return text_or_empty(t, tree::child_of(t, assignment, tree::TEXT));
+};
+
+// The kind of an assignment's operator, `=` or `+=`, or -1.
+fun[exp] assignment_operator(t[bor]: tree::Tree, assignment: int): int = {
+    var n: int = tree::child_count(t, assignment);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var kind: int = tree::kind_of(t, tree::child(t, assignment, i));
+        if (kind == tree::EQUAL or kind == tree::PLUS_EQUAL) { return kind; };
+        i = i + 1;
+    };
+    return -1;
+};
+
+fun[exp] is_appending(t[bor]: tree::Tree, assignment: int): bol = {
+    return assignment_operator(t, assignment) == tree::PLUS_EQUAL;
+};
+
+// The `(...)` an assignment sets, or -1. Its elements are its `words`.
+fun[exp] array_of(t[bor]: tree::Tree, assignment: int): int = {
+    return tree::child_of(t, assignment, tree::ARRAY_VALUE);
+};
+
+fun operator_id(t[bor]: tree::Tree, redirect: int): int = {
+    var n: int = tree::child_count(t, redirect);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, redirect, i);
+        if (tree::is_redirect_operator(t.elems[c].kind)) { return c; };
+        i = i + 1;
+    };
+    return -1;
+};
+
+// The kind of a redirection's operator, or -1.
+fun[exp] redirect_operator(t[bor]: tree::Tree, redirect: int): int = {
+    var id: int = operator_id(t, redirect);
+    if (id < 0) { return -1; };
+    return t.elems[id].kind;
+};
+
+// The number before the operator, or -1 when none is written or it does not fit 32 bits.
+fun[exp] descriptor(t[bor]: tree::Tree, redirect: int): int = {
+    var id: int = operator_id(t, redirect);
+    if (id < 0) { return -1; };
+    var stop: int = t.elems[id].start;
+    var[mut] i: int = t.elems[redirect].start;
+    if (i >= stop) { return -1; };
+    var[mut] value: int = 0;
+    while (i < stop) {
+        var c: int = source::byte_at([bor]t.source.bytes, i);
+        if (not source::is_digit(c)) { return -1; };
+        value = value * 10 + c - 48;
+        if (value > 4294967295) { return -1; };
+        i = i + 1;
+    };
+    return value;
+};
+
+// The name in `{name}>file`, or "".
+fun[exp] descriptor_variable(t[bor]: tree::Tree, redirect: int): str = {
+    var id: int = operator_id(t, redirect);
+    if (id < 0) { return ""; };
+    var start: int = t.elems[redirect].start;
+    var stop: int = t.elems[id].start;
+    if (stop - start < 2 or t.source.bytes[start] != 123 or t.source.bytes[stop - 1] != 125) { return ""; };
+    return source::slice([bor]t.source, start + 1, stop - 1);
+};
+
+fun[exp] is_heredoc(t[bor]: tree::Tree, redirect: int): bol = {
+    var kind: int = redirect_operator(t, redirect);
+    return kind == tree::LESS_LESS or kind == tree::LESS_LESS_DASH;
+};

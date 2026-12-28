@@ -1,0 +1,95 @@
+// Byte and character classification over UTF-8 byte vectors.
+
+// The byte at an offset, or -1 past either end.
+fun[exp] byte_at(bytes[bor]: vec[u8], pos: int): int = {
+    if (pos < 0 or pos >= .len(bytes)) { return -1; };
+    return .widen(bytes[pos]);
+};
+
+// How many bytes the character starting with this byte takes.
+fun[exp] char_width(lead: int): int = {
+    if (lead < 192) { return 1; };
+    if (lead < 224) { return 2; };
+    if (lead < 240) { return 3; };
+    return 4;
+};
+
+// The code point starting at an offset, or -1 at the end.
+fun[exp] char_at(bytes[bor]: vec[u8], pos: int): int = {
+    var lead: int = byte_at(bytes, pos);
+    if (lead < 128) { return lead; };
+    var width: int = char_width(lead);
+    if (pos + width > .len(bytes) or width == 1) { return 65533; };
+    var[mut] code: int = 0;
+    if (width == 2) { code = .bit_and(lead, 31); }
+    else if (width == 3) { code = .bit_and(lead, 15); }
+    else { code = .bit_and(lead, 7); };
+    var[mut] i: int = 1;
+    while (i < width) {
+        code = code * 64 + .bit_and(byte_at(bytes, pos + i), 63);
+        i = i + 1;
+    };
+    return code;
+};
+
+fun[exp] is_digit(c: int): bol = {
+    return c >= 48 and c <= 57;
+};
+
+fun[exp] is_ascii_alpha(c: int): bol = {
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90);
+};
+
+fun[exp] is_space(c: int): bol = {
+    if (c < 128) { return c == 32 or (c >= 9 and c <= 13); };
+    return std::chars::is_space(std::chars::from_code(c));
+};
+
+fun[exp] is_name_start(c: int): bol = {
+    if (c < 128) { return is_ascii_alpha(c) or c == 95; };
+    return std::chars::is_alpha(std::chars::from_code(c));
+};
+
+fun[exp] is_name_char(c: int): bol = {
+    if (c < 128) { return is_ascii_alpha(c) or is_digit(c) or c == 95; };
+    return std::chars::is_alnum(std::chars::from_code(c));
+};
+
+// The end of the run of name characters starting at an offset.
+fun[exp] name_end(bytes[bor]: vec[u8], pos: int): int = {
+    var[mut] i: int = pos;
+    while (i < .len(bytes)) {
+        var c: int = char_at(bytes, i);
+        if (not is_name_char(c)) { return i; };
+        i = i + char_width(byte_at(bytes, i));
+    };
+    return i;
+};
+
+// Whether the bytes between two offsets are exactly this text.
+fun[exp] range_is(bytes[bor]: vec[u8], start: int, stop: int, text: str): bol = {
+    var n: int = .len(text);
+    if (stop - start != n) { return false; };
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (byte_at(bytes, start + i) != .str_byte(text, i)) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+pro[exp] push_range(out[mut, bor]: vec[u8], bytes[bor]: vec[u8], start: int, stop: int): non = {
+    var[mut] i: int = start;
+    while (i < stop) {
+        out.push(bytes[i]);
+        i = i + 1;
+    };
+    return;
+};
+
+pro[exp] push_text(out[mut, bor]: vec[u8], text: str): non = {
+    var raw: vec[u8] = .str_bytes(text);
+    var n: int = .len(raw);
+    push_range(out, [bor]raw, 0, n);
+    return;
+};

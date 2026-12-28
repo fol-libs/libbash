@@ -1,0 +1,28 @@
+// The command line: what it exits with, and what it writes to a file.
+
+pro exits(args: vec[str], want: int): int = {
+    var got: int = libbash::app::run_cli([bor]args);
+    return same(joined(args), .int_to_str(got), .int_to_str(want));
+};
+
+pro files_checks(path: str): int = {
+    var[mut] bad: int = 0;
+    std::fs::write_file(path, "if a;then b;fi");
+    bad = bad + exits({ "check", path }, 0) + exits({ "fmt", "--check", path }, 1);
+    bad = bad + exits({ "fmt", "--write", "--indent", "2", path }, 0);
+    bad = bad + same("--write", std::fs::read_file(path), "if a; then\n  b\nfi\n");
+    bad = bad + exits({ "fmt", "--write", "--tabs", path }, 0) + exits({ "fmt", "--check", "--tabs", path }, 0);
+    bad = bad + same("--tabs", std::fs::read_file(path), "if a; then\n\tb\nfi\n");
+    std::fs::write_file(path, "if a; then b");
+    bad = bad + exits({ "check", path }, 1) + exits({ "fmt", "--write", path }, 1);
+    bad = bad + same("refused", std::fs::read_file(path), "if a; then b");
+    return bad;
+};
+
+pro cli_suite(): int = {
+    var path: str = std::fs::temp_path("libbash");
+    var bad: int = files_checks(path);
+    .remove_file(path);
+    return expect_none("app: files are checked and rewritten in place", bad)
+    + expect_none("app: a file that is not there is an error", exits({ "check", path }, 2));
+};

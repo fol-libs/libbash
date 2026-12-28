@@ -1,0 +1,65 @@
+// Where in a command the lexer is: at its start, at a `case` pattern, or at an assignment.
+
+// Whether the token being read starts like `name=`, `name+=` or `name[`.
+fun starts_assignment(lx[bor]: Lexer): bol = {
+    var start: int = lx.token_start;
+    if (not source::is_name_start(source::char_at([bor]lx.bytes, start))) { return false; };
+    var stop: int = source::name_end([bor]lx.bytes, start);
+    if (stop >= lx.pos) { return false; };
+    var c: int = .widen(lx.bytes[stop]);
+    if (c == 61 or c == 91) { return true; };
+    return c == 43 and stop + 1 < lx.pos and lx.bytes[stop + 1] == 61;
+};
+
+// Whether a command can begin after this token. Reserved words are matched by spelling.
+fun ends_a_command(lx[bor]: Lexer, kind: int): bol = {
+    if (kind != tree::TEXT) {
+        return kind == tree::NEWLINE or (kind >= tree::AND_AND and kind <= tree::R_PAREN)
+        or kind == tree::DOLLAR_PAREN or kind == tree::BACKTICK;
+    };
+    var length: int = lx.pos - lx.token_start;
+    if (length > 6) { return false; };
+    if (length == 1) { return token_is(lx, "{") or token_is(lx, "!"); };
+    if (length == 2) { return token_is(lx, "do") or token_is(lx, "if"); };
+    if (length == 4) {
+        return token_is(lx, "then") or token_is(lx, "else") or token_is(lx, "elif") or token_is(lx, "time");
+    };
+    return token_is(lx, "while") or token_is(lx, "until") or token_is(lx, "coproc");
+};
+
+pro note_position(lx[mut, bor]: Lexer, kind: int, word_start: bol): non = {
+    if (tree::is_trivia(kind)) {
+        note_assignment(lx, kind, word_start);
+        return;
+    };
+    if (kind == tree::NEWLINE) {
+        lx.command_can_start = true;
+    } else if (kind == tree::BACKTICK and mode_kind([bor]lx) != MODE_BACKTICK) {
+        lx.command_can_start = false;
+    } else if (kind == tree::SEMI_SEMI or kind == tree::SEMI_AMP or kind == tree::SEMI_SEMI_AMP) {
+        lx.command_can_start = true;
+        lx.pattern_next = true;
+    } else if (kind == tree::L_PAREN and lx.pattern_next) {
+        lx.command_can_start = true;
+    } else {
+        lx.command_can_start = ends_a_command([bor]lx, kind);
+        lx.pattern_next = kind == tree::TEXT and token_is([bor]lx, "in");
+    };
+    note_assignment(lx, kind, word_start);
+    return;
+};
+
+// A word may assign at a command start and straight after another assignment.
+pro note_assignment(lx[mut, bor]: Lexer, kind: int, word_start: bol): non = {
+    if (tree::is_word_piece(kind)) {
+        if (word_start) {
+            lx.word_assigns = lx.assign_ok and (lx.subscript_next or starts_assignment([bor]lx));
+        };
+        return;
+    };
+    if (kind == tree::LINE_CONTINUATION) { return; };
+    var after_assignment: bol = kind == tree::WHITESPACE and lx.word_assigns;
+    lx.assign_ok = (lx.command_can_start and not lx.pattern_next) or after_assignment;
+    lx.word_assigns = false;
+    return;
+};

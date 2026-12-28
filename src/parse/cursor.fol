@@ -1,0 +1,242 @@
+// Looking at, moving over, and building from the token stream.
+
+// Here-document bodies are skipped with trivia: they arrive far from the redirect that owns them.
+fun skippable(kind: int): bol = {
+    return tree::is_trivia(kind) or tree::is_heredoc_piece(kind);
+};
+
+// The index of the nth token the grammar can see, or -1.
+fun significant(p[bor]: Parser, nth: int): int = {
+    var[mut] seen: int = 0;
+    var[mut] i: int = p.pos;
+    while (i < p.count) {
+        if (not skippable(p.tokens[i].kind)) {
+            if (seen == nth) { return i; };
+            seen = seen + 1;
+        };
+        i = i + 1;
+    };
+    return -1;
+};
+
+// The kind of the token with this index, or -1.
+fun kind_from(p[bor]: Parser, index: int): int = {
+    if (index < 0 or index >= p.count) { return -1; };
+    return p.tokens[index].kind;
+};
+
+fun peek(p[bor]: Parser): int = {
+    return kind_from(p, significant(p, 0));
+};
+
+fun peek_nth(p[bor]: Parser, nth: int): int = {
+    return kind_from(p, significant(p, nth));
+};
+
+fun sees(p[bor]: Parser, kind: int): bol = {
+    return peek(p) == kind;
+};
+
+fun at_end(p[bor]: Parser): bol = {
+    return significant(p, 0) < 0;
+};
+
+// The kind of the token under the cursor, trivia included, or -1.
+fun raw_kind(p[bor]: Parser): int = {
+    return kind_from(p, p.pos);
+};
+
+fun text_is(p[bor]: Parser, index: int, text: str): bol = {
+    if (index < 0) { return false; };
+    var start: int = p.starts[index];
+    var stop: int = p.starts[index + 1];
+    return source::range_is([bor]p.builder.source.bytes, start, stop, text);
+};
+
+// Whether the token right after the next one is of this kind, with nothing between them.
+fun next_is_adjacent(p[bor]: Parser, kind: int): bol = {
+    var first: int = significant(p, 0);
+    return first >= 0 and kind_from(p, first + 1) == kind;
+};
+
+fun at_guard(p[bor]: Parser): bol = {
+    var kind: int = peek(p);
+    if (kind < 0) { return false; };
+    var[mut] i: int = .len(p.guards) - 1;
+    while (i >= 0) {
+        if (p.guards[i] == kind) { return true; };
+        i = i - 1;
+    };
+    return false;
+};
+
+// Where the next token the grammar can see begins.
+fun position(p[bor]: Parser): int = {
+    var index: int = significant(p, 0);
+    if (index < 0) { return p.starts[p.count]; };
+    return p.starts[index];
+};
+
+// Whether the token at this index is glued to more of the same word.
+fun word_goes_on(p[bor]: Parser, index: int): bol = {
+    var next: int = kind_from(p, index + 1);
+    return next >= 0 and (tree::is_word_piece(next) or next == tree::LINE_CONTINUATION);
+};
+
+// Whether the next word is exactly the reserved word of this kind.
+fun at_keyword(p[bor]: Parser, kind: int): bol = {
+    var index: int = significant(p, 0);
+    return index >= 0 and p.words[index] == kind and not word_goes_on(p, index);
+};
+
+// The reserved kind of the next word, or -1 when it is an ordinary one.
+fun next_keyword(p[bor]: Parser): int = {
+    var index: int = significant(p, 0);
+    if (index < 0 or p.words[index] < 0 or word_goes_on(p, index)) { return -1; };
+    return p.words[index];
+};
+
+pro skip_trivia(p[mut, bor]: Parser): non = {
+    while (p.pos < p.count and skippable(p.tokens[p.pos].kind)) { bump_raw(p); };
+    return;
+};
+
+// Take the next token the grammar can see, keeping its kind.
+pro bump(p[mut, bor]: Parser): non = {
+    skip_trivia(p);
+    bump_raw(p);
+    return;
+};
+
+// Take the next token the grammar can see under a kind the grammar chose.
+pro bump_as(p[mut, bor]: Parser, kind: int): non = {
+    skip_trivia(p);
+    if (p.pos >= p.count) { return; };
+    var length: int = p.tokens[p.pos].length;
+    tree::add_token([mut, bor]p.builder, kind, length);
+    p.pos = p.pos + 1;
+    return;
+};
+
+// Take the token under the cursor even if it is trivia.
+pro bump_raw(p[mut, bor]: Parser): non = {
+    if (p.pos >= p.count) { return; };
+    var kind: int = p.tokens[p.pos].kind;
+    var length: int = p.tokens[p.pos].length;
+    tree::add_token([mut, bor]p.builder, kind, length);
+    p.pos = p.pos + 1;
+    return;
+};
+
+// Emit part of the token under the cursor; `end_token` moves past it.
+pro bump_slice(p[mut, bor]: Parser, kind: int, length: int): non = {
+    if (length > 0) { tree::add_token([mut, bor]p.builder, kind, length); };
+    return;
+};
+
+// Move past a token emitted in slices, taking any part left over as unknown text.
+pro end_token(p[mut, bor]: Parser): non = {
+    p.pos = p.pos + 1;
+    var left: int = p.starts[p.pos] - p.builder.offset;
+    if (left > 0) { tree::add_token([mut, bor]p.builder, tree::UNKNOWN, left); };
+    return;
+};
+
+pro eat(p[mut, bor]: Parser, kind: int): bol = {
+    if (not sees([bor]p, kind)) { return false; };
+    bump(p);
+    return true;
+};
+
+pro eat_keyword(p[mut, bor]: Parser, kind: int): bol = {
+    if (not at_keyword([bor]p, kind)) { return false; };
+    bump_as(p, kind);
+    return true;
+};
+
+pro skip_newlines(p[mut, bor]: Parser): non = {
+    while (sees([bor]p, tree::NEWLINE)) { bump(p); };
+    return;
+};
+
+// Open a node, leaving trivia before it outside.
+pro start(p[mut, bor]: Parser, kind: int): non = {
+    skip_trivia(p);
+    tree::start_node([mut, bor]p.builder, kind);
+    return;
+};
+
+// Open a node exactly here. Used inside a word, where there is no trivia.
+pro open(p[mut, bor]: Parser, kind: int): non = {
+    tree::start_node([mut, bor]p.builder, kind);
+    return;
+};
+
+pro finish(p[mut, bor]: Parser): non = {
+    tree::finish_node([mut, bor]p.builder);
+    return;
+};
+
+pro mark(p[mut, bor]: Parser): tree::Checkpoint = {
+    skip_trivia(p);
+    return tree::checkpoint([bor]p.builder);
+};
+
+pro start_from(p[mut, bor]: Parser, from: tree::Checkpoint, kind: int): non = {
+    tree::start_node_at([mut, bor]p.builder, from, kind);
+    return;
+};
+
+// Take one token into an error node.
+pro bump_error(p[mut, bor]: Parser): non = {
+    start(p, tree::ERROR);
+    bump(p);
+    finish(p);
+    return;
+};
+
+// Report something about the next token.
+pro complain(p[mut, bor]: Parser, message: str): non = {
+    var index: int = significant([bor]p, 0);
+    var begin: int = position([bor]p);
+    var[mut] stop: int = begin;
+    if (index >= 0) { stop = p.starts[index + 1]; };
+    var found: diag::Diag = diag::new_diag(source::span(begin, stop), message);
+    p.errors.push([mov]found);
+    return;
+};
+
+// Report a construct that never closed, pointing at its opener. Running out of input
+// makes it unfinished: another line could close it.
+pro complain_unclosed(p[mut, bor]: Parser, message: str, width: int, opened: int, expected: int): non = {
+    var opener: source::Span = source::span(opened, opened + width);
+    var[mut] found: diag::Diag = diag::new_diag(opener, message);
+    found.expected.push(expected);
+    found.opener = opener;
+    found.unfinished = at_end([bor]p);
+    p.errors.push([mov]found);
+    return;
+};
+
+pro unclosed(p[mut, bor]: Parser, opener: str, opened: int, expected: int): non = {
+    complain_unclosed(p, "this `" + opener + "` was never closed", .len(opener), opened, expected);
+    return;
+};
+
+// Count one more nested rule, or report once that there are too many.
+pro descend(p[mut, bor]: Parser): bol = {
+    if (p.nest < MAX_NEST) {
+        p.nest = p.nest + 1;
+        return true;
+    };
+    if (not p.too_deep) {
+        p.too_deep = true;
+        complain(p, "this is nested too deeply to parse");
+    };
+    return false;
+};
+
+pro ascend(p[mut, bor]: Parser): non = {
+    p.nest = p.nest - 1;
+    return;
+};

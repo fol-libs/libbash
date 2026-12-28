@@ -1,0 +1,141 @@
+// The lossless syntax tree: an arena of elements whose tokens cover every source byte.
+
+// Tokens have `first` = -1; a node's children are kids[first .. first + count].
+typ[exp] Element: rec = {
+    kind: int,
+    start: int,
+    stop: int,
+    first: int,
+    count: int,
+};
+
+typ[exp] Tree: rec = {
+    source: source::Source,
+    elems: vec[Element],
+    kids: vec[int],
+    root: int,
+};
+
+fun[exp] kind_of(t[bor]: Tree, id: int): int = {
+    return t.elems[id].kind;
+};
+
+fun[exp] span_of(t[bor]: Tree, id: int): source::Span = {
+    return source::span(t.elems[id].start, t.elems[id].stop);
+};
+
+fun[exp] element_is_node(t[bor]: Tree, id: int): bol = {
+    return t.elems[id].first >= 0;
+};
+
+fun[exp] child_count(t[bor]: Tree, id: int): int = {
+    return t.elems[id].count;
+};
+
+fun[exp] child(t[bor]: Tree, id: int, nth: int): int = {
+    return t.kids[t.elems[id].first + nth];
+};
+
+fun[exp] element_text(t[bor]: Tree, id: int): str = {
+    var own: source::Span = span_of(t, id);
+    return source::span_slice([bor]t.source, own);
+};
+
+fun[exp] children(t[bor]: Tree, id: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var n: int = child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        out.push(child(t, id, i));
+        i = i + 1;
+    };
+    return out;
+};
+
+// The nth direct child of a kind, or -1. An absent element, -1, has no children.
+fun[exp] nth_child_of(t[bor]: Tree, id: int, kind: int, nth: int): int = {
+    if (id < 0) { return -1; };
+    var n: int = child_count(t, id);
+    var[mut] seen: int = 0;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = child(t, id, i);
+        if (t.elems[c].kind == kind) {
+            if (seen == nth) { return c; };
+            seen = seen + 1;
+        };
+        i = i + 1;
+    };
+    return -1;
+};
+
+fun[exp] child_of(t[bor]: Tree, id: int, kind: int): int = {
+    return nth_child_of(t, id, kind, 0);
+};
+
+fun[exp] children_of(t[bor]: Tree, id: int, kind: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    if (id < 0) { return out; };
+    var n: int = child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = child(t, id, i);
+        if (t.elems[c].kind == kind) { out.push(c); };
+        i = i + 1;
+    };
+    return out;
+};
+
+pro collect_tokens(t[bor]: Tree, id: int, out[mut, bor]: vec[int]): non = {
+    if (not element_is_node(t, id)) {
+        out.push(id);
+        return;
+    };
+    var n: int = child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        collect_tokens(t, child(t, id, i), out);
+        i = i + 1;
+    };
+    return;
+};
+
+// Every token beneath an element, in source order.
+pro[exp] tokens_under(t[bor]: Tree, id: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    collect_tokens(t, id, [mut, bor]out);
+    return out;
+};
+
+// Whether anything beneath an element failed to parse.
+fun[exp] has_errors(t[bor]: Tree, id: int): bol = {
+    var kind: int = t.elems[id].kind;
+    if (kind == ERROR or kind == UNKNOWN) { return true; };
+    if (not element_is_node(t, id)) { return false; };
+    var n: int = child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (has_errors(t, child(t, id, i))) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+// Every token's bytes concatenated, which is the source for any tree a builder makes.
+pro[exp] reconstruct_bytes(t[bor]: Tree): vec[u8] = {
+    var tokens: vec[int] = tokens_under(t, t.root);
+    var[mut] out: vec[u8] = {};
+    var n: int = .len(tokens);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var id: int = tokens[i];
+        var own: source::Span = span_of(t, id);
+        source::push_range([mut, bor]out, [bor]t.source.bytes, own.start, own.stop);
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[exp] reconstruct(t[bor]: Tree): str = {
+    return .str_from_bytes(reconstruct_bytes(t));
+};

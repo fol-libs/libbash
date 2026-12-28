@@ -1,0 +1,272 @@
+// The commands built out of reserved words. An unclosed one
+// is reported at the word that opened it.
+
+// Try to parse a compound command, and say whether there was one.
+pro compound_command(p[mut, bor]: Parser): bol = {
+    if (sees([bor]p, tree::L_PAREN)) {
+        if (next_is_adjacent([bor]p, tree::L_PAREN) and double_parens_close_together([bor]p)) { arith_command(p); }
+        else { subshell(p); };
+        return true;
+    };
+    var kind: int = next_keyword([bor]p);
+    if (kind == tree::IF) { if_command(p); }
+    else if (kind == tree::WHILE) { loop_command(p, kind, tree::WHILE_COMMAND); }
+    else if (kind == tree::UNTIL) { loop_command(p, kind, tree::UNTIL_COMMAND); }
+    else if (kind == tree::FOR) { for_command(p); }
+    else if (kind == tree::SELECT) { select_command(p); }
+    else if (kind == tree::CASE) { case_command(p); }
+    else if (kind == tree::L_BRACE) { group(p); }
+    else if (kind == tree::L_BRACKET_BRACKET) { cond_command(p); }
+    else { return false; };
+    return true;
+};
+
+// Take a reserved word, or report it missing without consuming anything.
+pro expect_keyword(p[mut, bor]: Parser, kind: int, opener: str, opened: int): bol = {
+    if (eat_keyword(p, kind)) { return true; };
+    unclosed(p, opener, opened, kind);
+    return false;
+};
+
+pro if_command(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::IF_COMMAND);
+    bump_as(p, tree::IF);
+    command_list_until(p, CLOSE_NONE);
+    // Without a `then` there is no body to look for a `fi` after.
+    if (not expect_keyword(p, tree::THEN, "if", opened)) {
+        finish(p);
+        return;
+    };
+    command_list_until(p, CLOSE_NONE);
+    while (at_keyword([bor]p, tree::ELIF)) {
+        var elif_opened: int = position([bor]p);
+        start(p, tree::ELIF_CLAUSE);
+        bump_as(p, tree::ELIF);
+        command_list_until(p, CLOSE_NONE);
+        expect_keyword(p, tree::THEN, "elif", elif_opened);
+        command_list_until(p, CLOSE_NONE);
+        finish(p);
+    };
+    if (at_keyword([bor]p, tree::ELSE)) {
+        start(p, tree::ELSE_CLAUSE);
+        bump_as(p, tree::ELSE);
+        command_list_until(p, CLOSE_NONE);
+        finish(p);
+    };
+    expect_keyword(p, tree::FI, "if", opened);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro do_body(p[mut, bor]: Parser, opener: str, opened: int): non = {
+    if (not expect_keyword(p, tree::DO, opener, opened)) { return; };
+    command_list_until(p, CLOSE_NONE);
+    expect_keyword(p, tree::DONE, opener, opened);
+    return;
+};
+
+pro loop_command(p[mut, bor]: Parser, keyword: int, node: int): non = {
+    var opened: int = position([bor]p);
+    start(p, node);
+    bump_as(p, keyword);
+    command_list_until(p, CLOSE_NONE);
+    do_body(p, tree::static_text(keyword), opened);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro for_command(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    if (peek_nth([bor]p, 1) == tree::L_PAREN) {
+        start(p, tree::ARITH_FOR_COMMAND);
+        bump_as(p, tree::FOR);
+        take_double_parens(p);
+        end_of_header(p);
+        loop_body(p, "for", opened, true);
+    } else {
+        start(p, tree::FOR_COMMAND);
+        bump_as(p, tree::FOR);
+        loop_header(p, "for", opened);
+    };
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro select_command(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::SELECT_COMMAND);
+    bump_as(p, tree::SELECT);
+    loop_header(p, "select", opened);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+// The name, the words and the body after `for` or `select`. A `{ ... }` body needs a `;`
+// or a newline before it.
+pro loop_header(p[mut, bor]: Parser, opener: str, opened: int): non = {
+    if (at_word([bor]p)) { word(p); }
+    else { complain(p, "`" + opener + "` needs the name of a variable to set"); };
+    var[mut] separated: bol = sees([bor]p, tree::NEWLINE);
+    skip_newlines(p);
+    if (eat_keyword(p, tree::IN)) {
+        separated = false;
+        while (at_word([bor]p)) { word(p); };
+    };
+    if (end_of_header(p)) { separated = true; };
+    loop_body(p, opener, opened, separated);
+    return;
+};
+
+pro loop_body(p[mut, bor]: Parser, opener: str, opened: int, braces: bol): non = {
+    if (not braces or not at_keyword([bor]p, tree::L_BRACE)) {
+        do_body(p, opener, opened);
+        return;
+    };
+    start(p, tree::GROUP);
+    bump_as(p, tree::L_BRACE);
+    command_list_until(p, CLOSE_NONE);
+    expect_keyword(p, tree::R_BRACE, opener, opened);
+    finish(p);
+    return;
+};
+
+// Take the `;` and newlines after a loop's header, and say whether there were any.
+pro end_of_header(p[mut, bor]: Parser): bol = {
+    var before: int = p.pos;
+    while (sees([bor]p, tree::SEMI) or sees([bor]p, tree::NEWLINE)) { bump(p); };
+    return p.pos != before;
+};
+
+pro group(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::GROUP);
+    bump_as(p, tree::L_BRACE);
+    command_list_until(p, CLOSE_NONE);
+    expect_keyword(p, tree::R_BRACE, "{", opened);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro subshell(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::SUBSHELL);
+    bump(p);
+    p.guards.push(tree::R_PAREN);
+    command_list_until(p, tree::R_PAREN);
+    p.guards.truncate(.len(p.guards) - 1);
+    if (not eat(p, tree::R_PAREN)) { unclosed(p, "(", opened, tree::R_PAREN); };
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro arith_command(p[mut, bor]: Parser): non = {
+    start(p, tree::ARITH_COMMAND);
+    take_double_parens(p);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+// Whether the `((` here closes with a `))` written together, rather than being two subshells.
+// A `))` closes one `$((`, or both `(` of a nested arithmetic command. A run that never
+// balances counts as arithmetic.
+fun double_parens_close_together(p[bor]: Parser): bol = {
+    var[mut] opened: vec[int] = {};
+    var[mut] closed_inner: int = -2;
+    var[mut] i: int = significant(p, 0);
+    while (i < p.count) {
+        var kind: int = p.tokens[i].kind;
+        var before: int = .len(opened);
+        if (tree::opens_paren(kind)) {
+            opened.push(kind);
+        } else if (kind == tree::R_PAREN or kind == tree::R_PAREN_R_PAREN) {
+            var[mut] closes: int = 1;
+            if (kind == tree::R_PAREN_R_PAREN and before > 0 and opened[before - 1] == tree::L_PAREN) { closes = 2; };
+            if (before == 2 and closes == 2) { return true; };
+            var after: int = .max(0, before - closes);
+            opened.truncate(after);
+            if (after == 0) { return i == closed_inner + 1; };
+            if (after == 1 and before > 1) { closed_inner = i; };
+        };
+        i = i + 1;
+    };
+    return true;
+};
+
+// Take `((`, everything up to the `))` that matches it, and the `))`.
+pro take_double_parens(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    if (not eat(p, tree::L_PAREN) or not eat(p, tree::L_PAREN)) {
+        unclosed(p, "((", opened, tree::L_PAREN);
+        return;
+    };
+    var[mut] nested: int = 0;
+    while (not at_end([bor]p)) {
+        var kind: int = peek([bor]p);
+        if (nested == 0 and kind == tree::R_PAREN_R_PAREN) {
+            bump(p);
+            return;
+        };
+        if (nested == 0 and kind == tree::R_PAREN and next_is_adjacent([bor]p, tree::R_PAREN)) {
+            bump(p);
+            bump(p);
+            return;
+        };
+        if (tree::opens_paren(kind)) { nested = nested + 1; }
+        else if (kind == tree::R_PAREN or kind == tree::R_PAREN_R_PAREN) { nested = .max(0, nested - 1); };
+        bump(p);
+    };
+    unclosed(p, "((", opened, tree::R_PAREN);
+    return;
+};
+
+pro case_command(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::CASE_COMMAND);
+    bump_as(p, tree::CASE);
+    if (at_word([bor]p)) { word(p); }
+    else { complain(p, "`case` needs a word to match against"); };
+    skip_newlines(p);
+    if (not expect_keyword(p, tree::IN, "case", opened)) {
+        finish(p);
+        return;
+    };
+    skip_newlines(p);
+    while (not at_end([bor]p) and not at_keyword([bor]p, tree::ESAC)) {
+        var before: int = p.pos;
+        case_item(p);
+        if (p.pos == before) {
+            complain(p, "this is not a `case` pattern");
+            bump_error(p);
+        };
+        skip_newlines(p);
+    };
+    expect_keyword(p, tree::ESAC, "case", opened);
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+pro case_item(p[mut, bor]: Parser): non = {
+    start(p, tree::CASE_ITEM);
+    eat(p, tree::L_PAREN);
+    var[mut] more: bol = true;
+    while (more) {
+        start(p, tree::CASE_PATTERN);
+        if (at_word([bor]p)) { word(p); };
+        finish(p);
+        more = eat(p, tree::PIPE);
+    };
+    if (not eat(p, tree::R_PAREN)) { complain(p, "a `case` pattern ends with `)`"); };
+    command_list_until(p, CLOSE_CASE);
+    if (at_closer([bor]p, CLOSE_CASE)) { bump(p); };
+    finish(p);
+    return;
+};

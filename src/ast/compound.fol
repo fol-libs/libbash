@@ -1,0 +1,98 @@
+// The parts of compound commands. `list_of` reaches the only list of a group, a subshell, an
+// `else` or a `case` arm; `word_of` the subject of a `case` and the name of a function or coproc.
+
+// The test of an `if`, an `elif` or a loop.
+fun[exp] condition(t[bor]: tree::Tree, id: int): int = {
+    return tree::nth_child_of(t, id, tree::COMMAND_LIST, 0);
+};
+
+// What an `if` or an `elif` runs when its test passes.
+fun[exp] then_branch(t[bor]: tree::Tree, id: int): int = {
+    return tree::nth_child_of(t, id, tree::COMMAND_LIST, 1);
+};
+
+fun[exp] elif_clauses(t[bor]: tree::Tree, id: int): vec[int] = {
+    return tree::children_of(t, id, tree::ELIF_CLAUSE);
+};
+
+fun[exp] else_branch(t[bor]: tree::Tree, id: int): int = {
+    return list_of(t, tree::child_of(t, id, tree::ELSE_CLAUSE));
+};
+
+// What a loop of any sort repeats, between `do` and `done` or between braces.
+fun[exp] loop_body(t[bor]: tree::Tree, id: int): int = {
+    if (is_loop(t.elems[id].kind)) { return tree::nth_child_of(t, id, tree::COMMAND_LIST, 1); };
+    var body: int = list_of(t, id);
+    if (body >= 0) { return body; };
+    return list_of(t, tree::child_of(t, id, tree::GROUP));
+};
+
+// The word naming the variable a `for` or `select` sets, or -1 for `for ((...))`.
+fun[exp] for_variable(t[bor]: tree::Tree, id: int): int = {
+    if (t.elems[id].kind == tree::ARITH_FOR_COMMAND) { return -1; };
+    return word_of(t, id);
+};
+
+// The words after `in`.
+fun[exp] for_items(t[bor]: tree::Tree, id: int): vec[int] = {
+    if (for_variable(t, id) < 0) { return words(t, id); };
+    return without_first(words(t, id));
+};
+
+// What is between `((` and `))` in an arithmetic command or loop header, or "". An unclosed
+// command gives the rest of its text, and an unclosed header gives "".
+fun[exp] arithmetic_text(t[bor]: tree::Tree, id: int): str = {
+    var n: int = tree::child_count(t, id);
+    var[mut] start: int = -1;
+    var[mut] opened: int = 0;
+    var[mut] nested: int = 0;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (opened < 2) {
+            if (kind == tree::L_PAREN) {
+                opened = opened + 1;
+                start = t.elems[c].stop;
+            };
+        } else if (kind == tree::R_PAREN or kind == tree::R_PAREN_R_PAREN) {
+            if (nested == 0) {
+                var stop: int = t.elems[c].start;
+                return source::slice([bor]t.source, start, stop);
+            };
+            nested = nested - 1;
+        } else if (tree::opens_paren(kind)) {
+            nested = nested + 1;
+        };
+        i = i + 1;
+    };
+    if (opened < 2 or t.elems[id].kind == tree::ARITH_FOR_COMMAND) { return ""; };
+    var end: int = t.elems[id].stop;
+    return source::slice([bor]t.source, start, end);
+};
+
+fun[exp] case_items(t[bor]: tree::Tree, id: int): vec[int] = {
+    return tree::children_of(t, id, tree::CASE_ITEM);
+};
+
+// The words a `case` arm matches.
+fun[exp] patterns(t[bor]: tree::Tree, arm: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    var found: vec[int] = tree::children_of(t, arm, tree::CASE_PATTERN);
+    var n: int = .len(found);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var word: int = word_of(t, found[i]);
+        if (word >= 0) { out.push(word); };
+        i = i + 1;
+    };
+    return out;
+};
+
+// The kind of the `;;`, `;&` or `;;&` that ends a `case` arm, or -1.
+fun[exp] arm_terminator(t[bor]: tree::Tree, arm: int): int = {
+    if (tree::child_of(t, arm, tree::SEMI_SEMI) >= 0) { return tree::SEMI_SEMI; };
+    if (tree::child_of(t, arm, tree::SEMI_AMP) >= 0) { return tree::SEMI_AMP; };
+    if (tree::child_of(t, arm, tree::SEMI_SEMI_AMP) >= 0) { return tree::SEMI_SEMI_AMP; };
+    return -1;
+};

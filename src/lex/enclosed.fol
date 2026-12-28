@@ -1,0 +1,22 @@
+// Where a substitution or expansion that opens at the start of some text closes.
+
+typ[exp] Enclosed: rec = {
+    kind: int,
+    length: int,
+};
+
+// The opening token's kind and the length through its closer; the kind is -1 when the text
+// opens nothing or never closes it. Only as much text is read as the construct takes.
+pro[exp] enclosed(text: str): Enclosed = {
+    var[mut] lx: Lexer = new_lexer(.str_bytes(text));
+    var first: int = step([mut, bor]lx);
+    var[mut] last: int = first;
+    var none: Enclosed = { kind = -1, length = 0 };
+    if (.len(lx.modes) < 2) { return none; };
+    while (.len(lx.modes) > 1) {
+        if (lx.pos >= lx.size) { return none; };
+        last = step([mut, bor]lx);
+    };
+    if (first == tree::DOLLAR_PAREN_PAREN and last != tree::R_PAREN_R_PAREN) { return none; };
+    return { kind = first, length = lx.pos };
+};

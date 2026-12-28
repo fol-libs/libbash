@@ -1,0 +1,151 @@
+// Sources, spans, the builder, and the tree it produces.
+
+pro sources_and_spans(): int = {
+    var[mut] bad: int = 0;
+    var two: libbash::source::Source = libbash::source::new_source("echo a\necho b\n");
+    bad = bad + expect_true("source: lines and columns count from one", place([bor]two, 0) == "1:1" and place([bor]two, 5) == "1:6" and place([bor]two, 7) == "2:1");
+    bad = bad + expect_true("source: a line leaves out its terminator", libbash::source::line_text([bor]two, 1) == "echo a" and libbash::source::line_text([bor]two, 2) == "echo b");
+    var wide: libbash::source::Source = libbash::source::new_source("ééé x");
+    bad = bad + expect_true("source: a column counts characters", place([bor]wide, 6) == "1:4");
+    var returned: libbash::source::Source = libbash::source::new_source("echo a\r\nb");
+    bad = bad + expect_true("source: a carriage return is a terminator too", libbash::source::line_text([bor]returned, 1) == "echo a");
+    var short: libbash::source::Source = libbash::source::new_source("a\n");
+    bad = bad + expect_true("source: a trailing newline opens an empty line", libbash::source::line_count([bor]short) == 2 and place([bor]short, 2) == "2:1" and libbash::source::line_text([bor]short, 2) == "");
+    bad = bad + expect_true("source: a line past the end is empty", libbash::source::line_text([bor]short, 99) == "" and libbash::source::line_start([bor]short, 99) == 2);
+    var empty: libbash::source::Source = libbash::source::new_source("");
+    bad = bad + expect_true("source: an empty source has a first line", libbash::source::line_count([bor]empty) == 1 and place([bor]empty, 0) == "1:1");
+    var joined_span: libbash::source::Span = libbash::source::span_cover(libbash::source::span(4, 6), libbash::source::span(1, 5));
+    bad = bad + expect_true("span: covers both ends", joined_span.start == 1 and joined_span.stop == 6);
+    var own: libbash::source::Span = libbash::source::span(2, 4);
+    bad = bad + expect_true("span: contains is half open", libbash::source::span_contains(own, 2) and libbash::source::span_contains(own, 3) and not libbash::source::span_contains(own, 4));
+    bad = bad + expect_true("span: an empty span has a position", libbash::source::span_is_empty(libbash::source::span_empty(7)));
+    bad = bad + expect_true("span: a cut character yields nothing", libbash::source::slice([bor]wide, 0, 1) == "" and libbash::source::slice([bor]short, 1, 99) == "");
+    return bad;
+};
+
+fun place(src[bor]: libbash::source::Source, offset: int): str = {
+    var found: libbash::source::Place = libbash::source::line_col(src, offset);
+    return .int_to_str(found.line) + ":" + .int_to_str(found.column);
+};
+
+pro kinds(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + expect_true("kind: tokens come before nodes", libbash::tree::is_token(libbash::tree::COPROC) and libbash::tree::is_node(libbash::tree::SCRIPT) and libbash::tree::is_node(libbash::tree::ERROR));
+    bad = bad + expect_true("kind: a newline is not trivia", libbash::tree::is_trivia(libbash::tree::COMMENT) and not libbash::tree::is_trivia(libbash::tree::NEWLINE));
+    bad = bad + expect_true("kind: reserved words round trip", libbash::tree::reserved_word(libbash::tree::static_text(libbash::tree::ESAC)) == libbash::tree::ESAC and libbash::tree::reserved_word("echo") < 0);
+    return bad;
+};
+
+// Build `echo hi` by hand, one node per word.
+pro toy(): libbash::tree::Tree = {
+    var[mut] b: libbash::tree::Builder = libbash::tree::new_builder(libbash::source::new_source("echo hi"), libbash::tree::SCRIPT);
+    libbash::tree::start_node([mut, bor]b, libbash::tree::SIMPLE_COMMAND);
+    libbash::tree::start_node([mut, bor]b, libbash::tree::WORD);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::TEXT, 4);
+    libbash::tree::finish_node([mut, bor]b);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::WHITESPACE, 1);
+    libbash::tree::finish_node([mut, bor]b);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::TEXT, 2);
+    return libbash::tree::build([mov]b);
+};
+
+pro builders(): int = {
+    var[mut] bad: int = 0;
+    var small: libbash::tree::Tree = toy();
+    bad = bad + expect_none("tree: a dump shows nesting and text", same("echo hi", libbash::tree::dump([bor]small), "Script@0..7\n  SimpleCommand@0..5\n    Word@0..4\n      Text@0..4 \"echo\"\n    Whitespace@4..5 \" \"\n  Text@5..7 \"hi\"\n"));
+    var small_root: int = small.root;
+    bad = bad + expect_true("tree: a clean tree has no errors", not libbash::tree::has_errors([bor]small, small_root) and libbash::tree::reconstruct([bor]small) == "echo hi");
+    var[mut] lost: libbash::tree::Builder = libbash::tree::new_builder(libbash::source::new_source("echo one two"), libbash::tree::SCRIPT);
+    libbash::tree::add_token([mut, bor]lost, libbash::tree::TEXT, 4);
+    var partial: libbash::tree::Tree = libbash::tree::build([mov]lost);
+    var partial_root: int = partial.root;
+    bad = bad + expect_true("builder: source left over becomes an error", libbash::tree::has_errors([bor]partial, partial_root) and libbash::tree::reconstruct([bor]partial) == "echo one two");
+    var[mut] over: libbash::tree::Builder = libbash::tree::new_builder(libbash::source::new_source("ab"), libbash::tree::SCRIPT);
+    libbash::tree::add_token([mut, bor]over, libbash::tree::TEXT, 99);
+    libbash::tree::finish_node([mut, bor]over);
+    libbash::tree::finish_node([mut, bor]over);
+    var clamped: libbash::tree::Tree = libbash::tree::build([mov]over);
+    var clamped_root: int = clamped.root;
+    bad = bad + expect_true("builder: a length past the end is clamped", libbash::tree::reconstruct([bor]clamped) == "ab" and libbash::tree::kind_of([bor]clamped, clamped_root) == libbash::tree::SCRIPT);
+    var[mut] b: libbash::tree::Builder = libbash::tree::new_builder(libbash::source::new_source("a&&b"), libbash::tree::SCRIPT);
+    var from: libbash::tree::Checkpoint = libbash::tree::checkpoint([bor]b);
+    libbash::tree::start_node([mut, bor]b, libbash::tree::PIPELINE);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::TEXT, 1);
+    libbash::tree::finish_node([mut, bor]b);
+    libbash::tree::start_node_at([mut, bor]b, from, libbash::tree::AND_OR_LIST);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::AND_AND, 2);
+    libbash::tree::start_node([mut, bor]b, libbash::tree::PIPELINE);
+    libbash::tree::add_token([mut, bor]b, libbash::tree::TEXT, 1);
+    var wrapped: libbash::tree::Tree = libbash::tree::build([mov]b);
+    var wrapped_root: int = wrapped.root;
+    var chain: int = libbash::tree::child_of([bor]wrapped, wrapped_root, libbash::tree::AND_OR_LIST);
+    var both: vec[int] = libbash::tree::children_of([bor]wrapped, chain, libbash::tree::PIPELINE);
+    bad = bad + expect_true("builder: a checkpoint adopts what came before it", .len(both) == 2 and libbash::tree::element_text([bor]wrapped, chain) == "a&&b");
+    return bad;
+};
+
+// Tokens are contiguous from the first byte to the last.
+pro contiguous(text: str): bol = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    var root: int = parsed.tree.root;
+    var ids: vec[int] = libbash::tree::tokens_under([bor]parsed.tree, root);
+    var[mut] next: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        var own: libbash::source::Span = libbash::tree::span_of([bor]parsed.tree, ids[i]);
+        if (own.start != next) { return false; };
+        next = own.stop;
+        i = i + 1;
+    };
+    return next == libbash::source::size([bor]parsed.tree.source) and libbash::tree::reconstruct([bor]parsed.tree) == text;
+};
+
+// The same holds for every script cut short at each character.
+pro lossless(): int = {
+    var[mut] bad: int = 0;
+    var scripts: vec[str] = {
+        "",
+        "\n",
+        "echo hi",
+        "echo hi\n",
+        "if true; then echo yes; fi\n",
+        "for i in 1 2 3; do\n  echo \"$i\"\ndone\n",
+        "cat <<'EOF'\nliteral $body\nEOF\n",
+        "a && b || c | d & e; f\n",
+        "# just a comment\n",
+        "echo 'unclosed\n",
+        "echo \"nested $(echo $(echo deep))\"\n",
+        "x=1 y=2 env\n",
+        "echo é ü 日本語\n",
+        "echo a\\\n b\n",
+        "((((((\n",
+        "\t \r\n  \t\n",
+        "esac done fi )",
+        "if a; then b; elif c; then d; else e; fi",
+        "case $x in a|b) one;; c) two;& *) three;;& esac",
+        "x=\"$(cat <<EOF\nDon't ) \"\nEOF\n)\"",
+        "[[ $s =~ (^| )$c( |$) && ! ( a == b ) ]]",
+        "for ((i=0;i<3;i++)); do echo ${a[$i]:-`ls`}; done",
+        "coproc W { a[$i]+=(x y) {fd}>f; }",
+    };
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        var text: str = scripts[i];
+        var bytes: vec[u8] = .str_bytes(text);
+        var src: libbash::source::Source = libbash::source::new_source(text);
+        var[mut] stop: int = 0;
+        while (stop <= .len(bytes)) {
+            if (libbash::source::is_boundary([bor]bytes, stop)) {
+                var cut: str = libbash::source::slice([bor]src, 0, stop);
+                bad = bad + holds(cut, contiguous(cut));
+            };
+            stop = stop + 1;
+        };
+        i = i + 1;
+    };
+    return expect_none("tree: every prefix of every script is kept whole", bad);
+};
+
+pro tree_suite(): int = {
+    return sources_and_spans() + kinds() + builders() + lossless();
+};

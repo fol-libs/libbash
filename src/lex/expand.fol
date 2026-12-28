@@ -1,0 +1,167 @@
+// Everything that begins with `$`, and the insides of `${...}` and `$((...))`.
+
+fun is_special_parameter(c: int): bol = {
+    if (source::is_digit(c)) { return true; };
+    return c == 63 or c == 36 or c == 33 or c == 35 or c == 42 or c == 64 or c == 45 or c == 95;
+};
+
+pro dollar(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    var c: int = peek([bor]lx);
+    if (c == 40) {
+        if (peek_ahead([bor]lx, 1) == 40 and arithmetic_ahead([bor]lx)) {
+            lx.pos = lx.pos + 2;
+            push_mode(lx, MODE_ARITHMETIC);
+            return tree::DOLLAR_PAREN_PAREN;
+        };
+        lx.pos = lx.pos + 1;
+        push_mode(lx, MODE_COMMAND_SUB);
+        return tree::DOLLAR_PAREN;
+    };
+    // Inside double quotes `$'` and `$"` are a dollar sign and a quote.
+    if ((c == 39 or c == 34) and mode_kind([bor]lx) != MODE_DOUBLE_QUOTED) {
+        if (c == 39) { return ansi_c_quoted(lx); };
+        lx.pos = lx.pos + 1;
+        push_mode(lx, MODE_DOUBLE_QUOTED);
+        return tree::DOUBLE_QUOTE;
+    };
+    if (c == 123) {
+        lx.pos = lx.pos + 1;
+        push_mode(lx, MODE_BRACE);
+        return tree::DOLLAR_BRACE;
+    };
+    var start: int = lx.pos;
+    if (source::is_name_start(source::char_at([bor]lx.bytes, start))) {
+        eat_name(lx);
+        return tree::DOLLAR_NAME;
+    };
+    if (is_special_parameter(c)) {
+        lx.pos = lx.pos + 1;
+        return tree::DOLLAR_SPECIAL;
+    };
+    return tree::DOLLAR;
+};
+
+// Whether the `((` under the cursor closes with a `))` written together.
+// Input that never balances counts as arithmetic.
+fun arithmetic_ahead(lx[bor]: Lexer): bol = {
+    var[mut] i: int = lx.pos + 2;
+    var[mut] depth: int = 2;
+    var[mut] first_close: int = -2;
+    while (i < lx.size) {
+        var c: int = .widen(lx.bytes[i]);
+        if (c == 92) { i = i + 1; }
+        else if (c == 39 or c == 34 or c == 96) {
+            i = i + 1;
+            while (i < lx.size and byte_of(lx, i) != c) { i = i + 1; };
+        } else if (c == 40) { depth = depth + 1; }
+        else if (c == 41) {
+            depth = depth - 1;
+            if (depth == 1) { first_close = i; }
+            else if (depth == 0) { return i == first_close + 1; };
+        };
+        i = i + 1;
+    };
+    return true;
+};
+
+// `$'...'`, whose backslashes protect the quote that would otherwise end it.
+pro ansi_c_quoted(lx[mut, bor]: Lexer): int = {
+    lx.pos = lx.pos + 1;
+    while (lx.pos < lx.size) {
+        var c: int = .widen(lx.bytes[lx.pos]);
+        lx.pos = lx.pos + 1;
+        if (c == 39) { return tree::ANSI_C_QUOTED; };
+        if (c == 92) { bump(lx); };
+    };
+    note_open_token(lx, "$'");
+    return tree::ANSI_C_QUOTED;
+};
+
+// The width of the parameter operator under the cursor, or 0.
+fun param_operator(lx[bor]: Lexer): int = {
+    var a: int = peek(lx);
+    var b: int = peek_ahead(lx, 1);
+    if (a == 58) {
+        if (b == 45 or b == 61 or b == 63 or b == 43) { return 2; };
+        return 1;
+    };
+    if (a == 35 or a == 37 or a == 94 or a == 44) {
+        if (a == b) { return 2; };
+        return 1;
+    };
+    if (a == 47) {
+        if (b == 47 or b == 35 or b == 37) { return 2; };
+        return 1;
+    };
+    if (a == 45 or a == 61 or a == 63 or a == 43) { return 1; };
+    return 0;
+};
+
+pro brace_piece(lx[mut, bor]: Lexer, stage: int): int = {
+    var c: int = peek([bor]lx);
+    if (c == 125) {
+        lx.pos = lx.pos + 1;
+        pop_mode(lx);
+        return tree::R_BRACE;
+    };
+    if (stage == STAGE_START and (c == 35 or c == 33)) {
+        lx.pos = lx.pos + 1;
+        return tree::PARAM_OP;
+    };
+    if (stage == STAGE_NAME and c == 91) {
+        lx.pos = lx.pos + 1;
+        set_stage(lx, STAGE_SUBSCRIPT);
+        return tree::L_BRACKET;
+    };
+    if (stage == STAGE_SUBSCRIPT and c == 93) {
+        lx.pos = lx.pos + 1;
+        set_stage(lx, STAGE_NAME);
+        return tree::R_BRACKET;
+    };
+    if (stage == STAGE_START or stage == STAGE_NAME) {
+        var width: int = param_operator([bor]lx);
+        if (width > 0) {
+            lx.pos = lx.pos + width;
+            set_stage(lx, STAGE_OPERAND);
+            return tree::PARAM_OP;
+        };
+    };
+    if (stage != STAGE_OPERAND) {
+        var start: int = lx.pos;
+        eat_name(lx);
+        if (lx.pos > start) {
+            if (stage != STAGE_SUBSCRIPT) { set_stage(lx, STAGE_NAME); };
+            return tree::TEXT;
+        };
+    };
+    return word_piece(lx);
+};
+
+// The `))` that ends arithmetic. A word goes on after an expansion, not after a command.
+pro close_arithmetic(lx[mut, bor]: Lexer): int = {
+    var top: int = .len(lx.modes) - 1;
+    lx.continues_word = not lx.modes[top].is_command;
+    pop_mode(lx);
+    lx.pos = lx.pos + 1;
+    if (eat_byte(lx, 41)) { return tree::R_PAREN_R_PAREN; };
+    return tree::R_PAREN;
+};
+
+pro arithmetic_run(lx[mut, bor]: Lexer): int = {
+    var top: int = .len(lx.modes) - 1;
+    var[mut] depth: int = lx.modes[top].depth;
+    while (lx.pos < lx.size) {
+        var c: int = .widen(lx.bytes[lx.pos]);
+        if (c == 41) {
+            if (depth == 0) { break; };
+            depth = depth - 1;
+        } else if (c == 40) {
+            depth = depth + 1;
+        };
+        lx.pos = lx.pos + 1;
+        if (c == 92) { bump(lx); };
+    };
+    lx.modes[top].depth = depth;
+    return tree::TEXT;
+};

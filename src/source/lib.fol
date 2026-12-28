@@ -1,0 +1,149 @@
+// Script text, byte spans, and the offset-to-line index.
+
+use std: pkg = {"std"};
+
+typ[exp] Span: rec = {
+    start: int,
+    stop: int,
+};
+
+fun[exp] span(start: int, stop: int): Span = {
+    return { start = start, stop = stop };
+};
+
+fun[exp] span_empty(pos: int): Span = {
+    return { start = pos, stop = pos };
+};
+
+fun[exp] span_len(s: Span): int = {
+    return .max(0, s.stop - s.start);
+};
+
+fun[exp] span_is_empty(s: Span): bol = {
+    return s.stop <= s.start;
+};
+
+fun[exp] span_contains(s: Span, offset: int): bol = {
+    return s.start <= offset and offset < s.stop;
+};
+
+// The smallest span containing both.
+fun[exp] span_cover(a: Span, b: Span): Span = {
+    return { start = .min(a.start, b.start), stop = .max(a.stop, b.stop) };
+};
+
+fun[exp] span_text(s: Span): str = {
+    return .int_to_str(s.start) + ".." + .int_to_str(s.stop);
+};
+
+// A trailing newline opens a final empty line: "a\n" has line starts 0 and 2.
+typ[exp] Source: rec = {
+    bytes: vec[u8],
+    starts: vec[int],
+};
+
+fun[exp] from_bytes(bytes: vec[u8]): Source = {
+    var[mut] starts: vec[int] = {0};
+    var n: int = .len(bytes);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (bytes[i] == 10) { starts.push(i + 1); };
+        i = i + 1;
+    };
+    return { bytes = [mov]bytes, starts = [mov]starts };
+};
+
+fun[exp] new_source(text: str): Source = {
+    return from_bytes(.str_bytes(text));
+};
+
+fun[exp] size(src[bor]: Source): int = {
+    return .len(src.bytes);
+};
+
+fun[exp] is_boundary(bytes[bor]: vec[u8], pos: int): bol = {
+    var n: int = .len(bytes);
+    if (pos < 0 or pos > n) { return false; };
+    if (pos == 0 or pos == n) { return true; };
+    var b: int = .widen(bytes[pos]);
+    return b < 128 or b >= 192;
+};
+
+// Text between two offsets, or "" when either is out of range or splits a character.
+fun[exp] slice(src[bor]: Source, start: int, stop: int): str = {
+    if (start >= stop) { return ""; };
+    if (not is_boundary([bor]src.bytes, start) or not is_boundary([bor]src.bytes, stop)) { return ""; };
+    var[mut] out: vec[u8] = {};
+    out.reserve(stop - start);
+    var[mut] i: int = start;
+    while (i < stop) {
+        out.push(src.bytes[i]);
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun[exp] span_slice(src[bor]: Source, s: Span): str = {
+    return slice(src, s.start, s.stop);
+};
+
+fun[exp] text_of(src[bor]: Source): str = {
+    return slice(src, 0, .len(src.bytes));
+};
+
+fun[exp] line_count(src[bor]: Source): int = {
+    return .len(src.starts);
+};
+
+// The 1-based line an offset falls on.
+fun[exp] line_of(src[bor]: Source, offset: int): int = {
+    var[mut] lo: int = 0;
+    var[mut] hi: int = .len(src.starts);
+    while (lo < hi) {
+        var mid: int = (lo + hi) / 2;
+        if (src.starts[mid] <= offset) { lo = mid + 1; }
+        else { hi = mid; };
+    };
+    return .max(lo, 1);
+};
+
+// Where a 1-based line begins, or the end of the text when the line is past it.
+fun[exp] line_start(src[bor]: Source, line: int): int = {
+    var index: int = .max(0, line - 1);
+    if (index < .len(src.starts)) { return src.starts[index]; };
+    return .len(src.bytes);
+};
+
+typ[exp] Place: rec = {
+    line: int,
+    column: int,
+};
+
+// The 1-based line and column of an offset; columns count characters.
+fun[exp] line_col(src[bor]: Source, offset: int): Place = {
+    var line: int = line_of(src, offset);
+    var start: int = line_start(src, line);
+    var[mut] column: int = 1;
+    if (is_boundary([bor]src.bytes, offset)) {
+        var[mut] i: int = start;
+        while (i < offset) {
+            var b: int = .widen(src.bytes[i]);
+            if (b < 128 or b >= 192) { column = column + 1; };
+            i = i + 1;
+        };
+    };
+    return { line = line, column = column };
+};
+
+// The span of a 1-based line without its terminator.
+fun[exp] line_span(src[bor]: Source, line: int): Span = {
+    var start: int = line_start(src, line);
+    var[mut] stop: int = line_start(src, line + 1);
+    while (stop > start and src.bytes[stop - 1] == 10) { stop = stop - 1; };
+    while (stop > start and src.bytes[stop - 1] == 13) { stop = stop - 1; };
+    return { start = start, stop = stop };
+};
+
+fun[exp] line_text(src[bor]: Source, line: int): str = {
+    return span_slice(src, line_span(src, line));
+};

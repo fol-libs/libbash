@@ -1,0 +1,316 @@
+// Shell text to a flat run of tokens whose lengths sum to the input's length.
+
+typ[exp] Lexed: rec = {
+    kind: int,
+    length: int,
+};
+
+// A construct still open when the input ran out.
+typ[exp] Unclosed: rec = {
+    opener: str,
+    start: int,
+};
+
+typ[exp] Lexing: rec = {
+    tokens: vec[Lexed],
+    unclosed: vec[Unclosed],
+};
+
+con MODE_NORMAL: int = 0;
+con MODE_DOUBLE_QUOTED: int = 1;
+con MODE_BRACE: int = 2;
+con MODE_ARITHMETIC: int = 3;
+con MODE_COMMAND_SUB: int = 4;
+con MODE_BACKTICK: int = 5;
+con MODE_EXTGLOB: int = 6;
+con MODE_COND: int = 7;
+con MODE_REGEX: int = 8;
+con MODE_SUBSCRIPT: int = 9;
+
+// Stages of a `${...}`: before the name, after it, inside `[...]`, past the operator.
+con STAGE_START: int = 0;
+con STAGE_NAME: int = 1;
+con STAGE_SUBSCRIPT: int = 2;
+con STAGE_OPERAND: int = 3;
+
+// `depth` counts nested brackets; an arithmetic mode starts at -1 while its second `(` is owed.
+// `cases` counts open `case` constructs, whose patterns end in a `)` that closes nothing.
+// `regex` and `term` say what the next word of a `[[ ]]` is.
+typ Mode: rec = {
+    kind: int,
+    opened: int,
+    depth: int,
+    cases: int,
+    stage: int,
+    is_command: bol,
+    regex: bol,
+    term: bol,
+};
+
+typ Heredoc: rec = {
+    delimiter: vec[u8],
+    strip_tabs: bol,
+    quoted: bol,
+    opened: int,
+};
+
+typ Lexer: rec = {
+    bytes: vec[u8],
+    size: int,
+    pos: int,
+    tokens: vec[Lexed],
+    modes: vec[Mode],
+    token_start: int,
+    unclosed: vec[Unclosed],
+    heredocs: vec[Heredoc],
+    awaiting_delimiter: bol,
+    delimiter_strips: bol,
+    delimiter_opened: int,
+    delimiter_text: vec[u8],
+    at_word_start: bol,
+    continues_word: bol,
+    command_can_start: bol,
+    pattern_next: bol,
+    assign_ok: bol,
+    word_assigns: bol,
+    saved_assigns: vec[bol],
+    subscript_next: bol,
+    for_next: bol,
+};
+
+fun make_mode(kind: int, opened: int): Mode = {
+    return {
+        kind = kind,
+        opened = opened,
+        depth = 0,
+        cases = 0,
+        stage = STAGE_START,
+        is_command = false,
+        regex = false,
+        term = false,
+    };
+};
+
+fun mode_opener(mode[bor]: Mode): str = {
+    if (mode.kind == MODE_DOUBLE_QUOTED) { return "\""; };
+    if (mode.kind == MODE_BRACE) { return "${"; };
+    if (mode.kind == MODE_ARITHMETIC) {
+        if (mode.is_command) { return "(("; };
+        return "$((";
+    };
+    if (mode.kind == MODE_COMMAND_SUB) { return "$("; };
+    if (mode.kind == MODE_BACKTICK) { return "`"; };
+    if (mode.kind == MODE_EXTGLOB or mode.kind == MODE_REGEX) { return "("; };
+    if (mode.kind == MODE_COND) { return "[["; };
+    if (mode.kind == MODE_SUBSCRIPT) { return "["; };
+    return "";
+};
+
+fun holds_commands(kind: int): bol = {
+    return kind == MODE_COMMAND_SUB or kind == MODE_BACKTICK;
+};
+
+pro new_lexer(bytes: vec[u8]): Lexer = {
+    var size: int = .len(bytes);
+    var root: Mode = make_mode(MODE_NORMAL, 0);
+    var[mut] tokens: vec[Lexed] = {};
+    tokens.reserve(size / 3 + 4);
+    return {
+        bytes = [mov]bytes,
+        size = size,
+        pos = 0,
+        tokens = [mov]tokens,
+        modes = {root},
+        token_start = 0,
+        unclosed = {},
+        heredocs = {},
+        awaiting_delimiter = false,
+        delimiter_strips = false,
+        delimiter_opened = 0,
+        delimiter_text = {},
+        at_word_start = true,
+        continues_word = false,
+        command_can_start = true,
+        pattern_next = false,
+        assign_ok = true,
+        word_assigns = false,
+        saved_assigns = {},
+        subscript_next = false,
+        for_next = false,
+    };
+};
+
+pro[exp] lex_bytes(bytes: vec[u8]): Lexing = {
+    var[mut] lx: Lexer = new_lexer([mov]bytes);
+    while (lx.pos < lx.size) {
+        step([mut, bor]lx);
+    };
+    // The parser reports an open `[[` itself.
+    var n: int = .len(lx.modes);
+    var[mut] i: int = 1;
+    while (i < n) {
+        if (lx.modes[i].kind != MODE_COND) {
+            var mode: Mode = lx.modes[i];
+            var opener: str = mode_opener([bor]mode);
+            note_unclosed([mut, bor]lx, opener, mode.opened);
+        };
+        i = i + 1;
+    };
+    sort_unclosed([mut, bor]lx);
+    return { tokens = [mov]lx.tokens, unclosed = [mov]lx.unclosed };
+};
+
+pro[exp] lex(text: str): Lexing = {
+    return lex_bytes(.str_bytes(text));
+};
+
+// Stable insertion sort by position; the list arrives nearly sorted.
+pro sort_unclosed(lx[mut, bor]: Lexer): non = {
+    var n: int = .len(lx.unclosed);
+    var[mut] i: int = 1;
+    while (i < n) {
+        var[mut] j: int = i;
+        while (j > 0 and lx.unclosed[j - 1].start > lx.unclosed[j].start) {
+            lx.unclosed.swap(j - 1, j);
+            j = j - 1;
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+// Read one token, emit it, and keep the here-document bookkeeping true to it.
+pro step(lx[mut, bor]: Lexer): int = {
+    var start: int = lx.pos;
+    lx.token_start = start;
+    var[mut] kind: int = next_token(lx);
+    if (lx.pos == start) {
+        bump(lx);
+        kind = tree::UNKNOWN;
+    };
+    var length: int = lx.pos - start;
+    emit(lx, kind, length);
+    if (lx.awaiting_delimiter) { collect_delimiter(lx, kind); };
+    if (kind == tree::LESS_LESS) { expect_delimiter(lx, false); }
+    else if (kind == tree::LESS_LESS_DASH) { expect_delimiter(lx, true); }
+    else if (kind == tree::NEWLINE) {
+        finish_delimiter(lx);
+        take_heredoc_bodies(lx);
+    };
+    return kind;
+};
+
+pro next_token(lx[mut, bor]: Lexer): int = {
+    var top: int = .len(lx.modes) - 1;
+    var kind: int = lx.modes[top].kind;
+    if (kind == MODE_NORMAL or kind == MODE_BACKTICK) { return command_token(lx); };
+    if (kind == MODE_COMMAND_SUB) { return command_sub_token(lx); };
+    if (kind == MODE_DOUBLE_QUOTED) { return quoted_piece(lx); };
+    if (kind == MODE_BRACE) {
+        var stage: int = lx.modes[top].stage;
+        return brace_piece(lx, stage);
+    };
+    if (kind == MODE_ARITHMETIC) {
+        if (lx.modes[top].depth < 0) {
+            bump(lx);
+            lx.modes[top].depth = 0;
+            return tree::L_PAREN;
+        };
+        if (peek([bor]lx) == 41) { return close_arithmetic(lx); };
+        return arithmetic_run(lx);
+    };
+    var depth: int = lx.modes[top].depth;
+    if (kind == MODE_EXTGLOB) { return extglob_piece(lx, depth); };
+    if (kind == MODE_COND) { return cond_token(lx); };
+    if (kind == MODE_REGEX) { return regex_piece(lx, depth); };
+    return subscript_piece(lx, depth);
+};
+
+pro command_sub_token(lx[mut, bor]: Lexer): int = {
+    var top: int = .len(lx.modes) - 1;
+    if (peek([bor]lx) == 41) {
+        bump(lx);
+        var depth: int = lx.modes[top].depth;
+        var closes: bol = depth == 0 and lx.modes[top].cases == 0;
+        if (closes) {
+            pop_mode(lx);
+            lx.continues_word = true;
+        } else if (depth > 0) {
+            lx.modes[top].depth = depth - 1;
+        };
+        // A `case` item's body begins after its pattern's `)`.
+        lx.command_can_start = not closes;
+        if (not closes) { lx.assign_ok = true; };
+        return tree::R_PAREN;
+    };
+    var command_start: bol = lx.command_can_start;
+    var kind: int = command_token(lx);
+    if (kind == tree::L_PAREN) { bump_sub(lx, 1, 0); };
+    if (kind == tree::TEXT) {
+        if (command_start and token_is([bor]lx, "case")) { bump_sub(lx, 0, 1); }
+        else if (token_is([bor]lx, "esac")) { bump_sub(lx, 0, -1); };
+    };
+    return kind;
+};
+
+// A token of ordinary shell, with the position bookkeeping that follows from it.
+pro command_token(lx[mut, bor]: Lexer): int = {
+    var opens_test: bol = lx.command_can_start and not lx.pattern_next;
+    var word_start: bol = lx.at_word_start;
+    if ((opens_test or lx.for_next) and starts_with([bor]lx, "((") and arithmetic_ahead([bor]lx)) {
+        bump(lx);
+        push_mode(lx, MODE_ARITHMETIC);
+        var top: int = .len(lx.modes) - 1;
+        lx.modes[top].depth = -1;
+        lx.modes[top].is_command = true;
+        lx.for_next = false;
+        return tree::L_PAREN;
+    };
+    var kind: int = normal_token(lx);
+    note_position(lx, kind, word_start);
+    var opens_word: bol = kind == tree::TEXT and word_start and opens_test;
+    if (opens_word and token_is([bor]lx, "[[")) { open_test(lx); };
+    if (not tree::is_trivia(kind)) {
+        lx.for_next = opens_word and token_is([bor]lx, "for");
+    };
+    return kind;
+};
+
+pro normal_token(lx[mut, bor]: Lexer): int = {
+    var c: int = peek([bor]lx);
+    if (c == 10) {
+        lx.pos = lx.pos + 1;
+        return tree::NEWLINE;
+    };
+    if (is_blank(c)) {
+        while (is_blank(peek([bor]lx))) { lx.pos = lx.pos + 1; };
+        return tree::WHITESPACE;
+    };
+    if (c == 92 and peek_ahead([bor]lx, 1) == 10) {
+        lx.pos = lx.pos + 2;
+        return tree::LINE_CONTINUATION;
+    };
+    if (c == 35 and lx.at_word_start) {
+        while (lx.pos < lx.size and lx.bytes[lx.pos] != 10) { lx.pos = lx.pos + 1; };
+        return tree::COMMENT;
+    };
+    if (starts_operator(c)) { return operator(lx); };
+    if (c >= 0) { return word_piece(lx); };
+    return tree::UNKNOWN;
+};
+
+// A word runs on while its pieces touch; a line continuation neither ends nor starts one.
+pro emit(lx[mut, bor]: Lexer, kind: int, length: int): non = {
+    if (kind != tree::LINE_CONTINUATION) {
+        var continues: bol = lx.continues_word;
+        lx.continues_word = false;
+        if (kind == tree::DOLLAR_PAREN or kind == tree::PROC_SUB_IN or kind == tree::PROC_SUB_OUT) {
+            lx.at_word_start = true;
+        } else {
+            lx.at_word_start = not tree::is_word_piece(kind) and not continues;
+        };
+    };
+    var token: Lexed = { kind = kind, length = length };
+    lx.tokens.push(token);
+    return;
+};

@@ -1,0 +1,265 @@
+// The formatter: every case is also formatted twice, and its tree compared before and after.
+
+pro formatted(text: str): str = {
+    return libbash::format::format(text) || "<refused>";
+};
+
+fun is_separator(kind: int): bol = {
+    return kind == libbash::tree::WHITESPACE or kind == libbash::tree::COMMENT or kind == libbash::tree::LINE_CONTINUATION
+    or kind == libbash::tree::NEWLINE or kind == libbash::tree::SEMI;
+};
+
+// A tree as its node kinds and the text of everything but separators.
+pro outline(text: str): str = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    var[mut] out: vec[str] = {};
+    var root: int = parsed.tree.root;
+    outline_into([bor]parsed.tree, root, [mut, bor]out);
+    return joined(out);
+};
+
+pro outline_into(t[bor]: libbash::tree::Tree, id: int, out[mut, bor]: vec[str]): non = {
+    var kind: int = libbash::tree::kind_of(t, id);
+    if (not libbash::tree::element_is_node(t, id)) {
+        if (not is_separator(kind)) { out.push(libbash::tree::element_text(t, id)); };
+        return;
+    };
+    out.push(libbash::tree::kind_name(kind));
+    var n: int = libbash::tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        outline_into(t, libbash::tree::child(t, id, i), out);
+        i = i + 1;
+    };
+    return;
+};
+
+pro settles(before: str, after: str): int = {
+    var once: str = formatted(before);
+    if (same(before, once, after) > 0) { return 1; };
+    return same(once, formatted(once), once) + same(before, outline(once), outline(before));
+};
+
+pro a_command_loses_the_spaces_it_did_not_need(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("echo    a     b", "echo a b\n");
+    bad = bad + settles("   echo a  ", "echo a\n");
+    bad = bad + settles("echo a;", "echo a\n");
+    return expect_none("format: a command loses the spaces it did not need", bad);
+};
+
+pro an_if_puts_then_on_the_header_line(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("if a\nthen\nb\nfi", "if a; then\n    b\nfi\n");
+    bad = bad + settles("if a; then b; else c; fi", "if a; then\n    b\nelse\n    c\nfi\n");
+    bad = bad + settles("if a; then b; elif c; then d; fi", "if a; then\n    b\nelif c; then\n    d\nfi\n");
+    return expect_none("format: an if puts then on the header line", bad);
+};
+
+pro a_loop_puts_do_on_the_header_line(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("while a\ndo\nb\ndone", "while a; do\n    b\ndone\n");
+    bad = bad + settles("until a; do b; done", "until a; do\n    b\ndone\n");
+    bad = bad + settles("for i in 1 2; do echo $i; done", "for i in 1 2; do\n    echo $i\ndone\n");
+    return expect_none("format: a loop puts do on the header line", bad);
+};
+
+pro a_case_arm_keeps_the_layout_it_was_written_with(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("case $x in\na|b) one;;\n*) two;;\nesac", "case $x in\n    a|b) one ;;\n    *) two ;;\nesac\n");
+    bad = bad + settles("case $x in\na)\none\ntwo\n;;\nesac", "case $x in\n    a)\n        one\n        two\n        ;;\nesac\n");
+    return expect_none("format: a case arm keeps the layout it was written with", bad);
+};
+
+pro a_case_arm_without_its_terminator_still_closes(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("case $x in\na)\none\nesac", "case $x in\n    a)\n        one\nesac\n");
+    return expect_none("format: a case arm without its terminator still closes", bad);
+};
+
+pro a_function_body_is_a_block_unless_it_was_a_line(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("f()   {\nx=1\n}", "f() {\n    x=1\n}\n");
+    bad = bad + settles("f() { a; }", "f() { a; }\n");
+    bad = bad + settles("f ()\n{\na\n}", "f() {\n    a\n}\n");
+    return expect_none("format: a function body is a block unless it was a line", bad);
+};
+
+pro an_inline_group_keeps_something_before_its_brace(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("{ a; b; }", "{ a; b; }\n");
+    bad = bad + settles("{\na\nb\n}", "{\n    a\n    b\n}\n");
+    bad = bad + settles("(a && b)", "( a && b )\n");
+    return expect_none("format: an inline group keeps something before its brace", bad);
+};
+
+pro nested_subshells_keep_their_brackets_apart(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("( ( ( echo x ) ) )", "( ( ( echo x ) ) )\n");
+    bad = bad + settles("(  (  echo x  )  )", "( ( echo x ) )\n");
+    bad = bad + settles("((1 + 1))", "((1 + 1))\n");
+    return expect_none("format: nested subshells keep their brackets apart", bad);
+};
+
+pro a_bracket_gives_way_to_the_compound_inside_it(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("(while a; do b; done) | c", "(\n    while a; do\n        b\n    done\n) | c\n");
+    return expect_none("format: a bracket gives way to the compound inside it", bad);
+};
+
+pro a_redirection_is_written_as_one_piece(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("echo a > out.txt", "echo a >out.txt\n");
+    bad = bad + settles("echo a 2>&1", "echo a 2>&1\n");
+    bad = bad + settles("echo a  >>  log", "echo a >>log\n");
+    bad = bad + settles("read x < in", "read x <in\n");
+    bad = bad + settles("echo a > >(tee log)", "echo a > >(tee log)\n");
+    return expect_none("format: a redirection is written as one piece", bad);
+};
+
+pro a_here_document_body_is_left_exactly_as_it_was(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("if a; then\ncat <<E\n  body\nE\nfi", "if a; then\n    cat <<E\n  body\nE\nfi\n");
+    bad = bad + settles("cat <<E\nx\nE\necho after", "cat <<E\nx\nE\necho after\n");
+    return expect_none("format: a here document body is left exactly as it was", bad);
+};
+
+pro a_split_line_stays_split_and_gets_lined_up(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("a && b ||\nc", "a && b ||\n    c\n");
+    bad = bad + settles("a &&\nb", "a &&\n    b\n");
+    bad = bad + settles("a | b", "a | b\n");
+    bad = bad + settles("long \\\n  --flag one", "long \\\n    --flag one\n");
+    return expect_none("format: a split line stays split and gets lined up", bad);
+};
+
+pro a_comment_stays_on_the_line_it_was_written_on(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("echo a # why", "echo a # why\n");
+    bad = bad + settles("# why\necho a", "# why\necho a\n");
+    bad = bad + settles("echo a  #  why  ", "echo a #  why\n");
+    return expect_none("format: a comment stays on the line it was written on", bad);
+};
+
+pro blank_lines_are_kept_but_only_one(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("a\n\n\n\nb", "a\n\nb\n");
+    bad = bad + settles("\n\na\nb\n\n\n", "a\nb\n");
+    return expect_none("format: blank lines are kept but only one", bad);
+};
+
+pro an_ampersand_is_not_a_separator_to_drop(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("a &", "a &\n");
+    bad = bad + settles("a & b", "a &\nb\n");
+    return expect_none("format: an ampersand is not a separator to drop", bad);
+};
+
+pro quoting_and_tests_and_expansions_come_out_byte_for_byte(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("echo '  a  b  '", "echo '  a  b  '\n");
+    bad = bad + settles("echo \"a   $b\"", "echo \"a   $b\"\n");
+    bad = bad + settles("[[ -f  x  ]]", "[[ -f  x  ]]\n");
+    bad = bad + settles("x=$(  a  )", "x=$(  a  )\n");
+    return expect_none("format: quoting and tests and expansions come out byte for byte", bad);
+};
+
+pro a_brace_body_after_a_loop_header_stays_a_body(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("for i in 1 2; { echo $i; }", "for i in 1 2; { echo $i; }\n");
+    bad = bad + settles("for x\n{ echo $x; }", "for x; { echo $x; }\n");
+    bad = bad + settles("for x\nin a b; do echo $x; done", "for x in a b; do\n    echo $x\ndone\n");
+    return expect_none("format: a brace body after a loop header stays a body", bad);
+};
+
+pro coprocesses_and_descriptors_format_as_they_read(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("coproc cat file\n", "coproc cat file\n");
+    bad = bad + settles("coproc NAME { cat; }\n", "coproc NAME { cat; }\n");
+    bad = bad + settles("coproc ( cat ) >log\n", "coproc ( cat ) >log\n");
+    bad = bad + settles("{ echo; } {fd}>f\n", "{ echo; } {fd}>f\n");
+    return expect_none("format: coprocesses and descriptors format as they read", bad);
+};
+
+pro a_statement_is_ended_once(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("{ a & b; }", "{ a & b; }\n");
+    bad = bad + settles("( a & )", "( a & )\n");
+    bad = bad + settles("if a & then b; fi", "if a & then\n    b\nfi\n");
+    bad = bad + settles("if a # why\nthen b; fi", "if a # why\nthen\n    b\nfi\n");
+    bad = bad + settles("if cat <<E\nx\nE\nthen b; fi", "if cat <<E\nx\nE\nthen\n    b\nfi\n");
+    bad = bad + settles("for i in a\n# note\ndo b; done", "for i in a\n# note\ndo\n    b\ndone\n");
+    return expect_none("format: a statement is ended once", bad);
+};
+
+// Whatever follows a here-document operator stays on its line, or it would join the body.
+pro a_here_document_keeps_the_rest_of_its_line(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("cat <<E;echo hi\nx\nE\n", "cat <<E; echo hi\nx\nE\n");
+    bad = bad + settles("cat <<E & wait\nx\nE\n", "cat <<E & wait\nx\nE\n");
+    bad = bad + settles("cat <<E | while read l; do a; done\nx\nE\n", "cat <<E | while read l; do a; done\nx\nE\n");
+    bad = bad + settles("f() { cat <<E; return 1\nx\nE\n}", "f() {\n    cat <<E; return 1\nx\nE\n}\n");
+    bad = bad + settles("[[ x ]] <<E; foo\nx\nE\n", "[[ x ]] <<E; foo\nx\nE\n");
+    bad = bad + settles("for ((;;)); do a; done <<E; b\nx\nE\n", "for ((;;)); do a; done <<E; b\nx\nE\n");
+    bad = bad + settles("a <<E && # c\nx\nE\nb", "a <<E && # c\nx\nE\n    b\n");
+    bad = bad + settles("a <<E \\\n # c\nx\nE\n", "a <<E # c\nx\nE\n");
+    bad = bad + settles("a <<E", "a <<E");
+    return expect_none("format: a here document keeps the rest of its line", bad);
+};
+
+pro a_backslash_newline_joins_what_it_joined(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("export x=\\\ny", "export x=\\\ny\n") + settles("x+=\\\n\\\n$y  z", "x+=\\\n\\\n$y z\n");
+    bad = bad + settles("x=\\\n y", "x= \\\n    y\n") + settles("{ a; } >f 2\\\n>&1", "{ a; } >f 2\\\n>&1\n");
+    bad = bad + settles("a=b\\\n; c", "a=b\\\n\nc\n") + settles("echo $\\\n((1))", "echo $\\\n((1))\n");
+    return expect_none("format: a backslash newline joins what it joined", bad);
+};
+
+pro a_negation_alone_keeps_its_terminator(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("(!;)", "( ! ; )\n") + settles("(a && !;)", "( a && ! ; )\n") + settles("((a);)", "( ( a ) )\n");
+    bad = bad + settles("case a in a) !; ;; esac", "case a in\n    a) ! ; ;;\nesac\n");
+    return expect_none("format: a negation alone keeps its terminator", bad);
+};
+
+pro a_subshell_body_does_not_read_as_parameters(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + settles("function g\n( a )", "function g\n( a )\n") + settles("function g { a; }", "function g { a; }\n");
+    bad = bad + settles("g() ( a )", "g() ( a )\n");
+    return expect_none("format: a subshell body does not read as parameters", bad);
+};
+
+pro edges(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + expect_true("format: an empty script formats to nothing", formatted("") == "" and formatted("\n\n\n") == "" and formatted("   ") == "");
+    bad = bad + expect_true("format: a script that will not parse is refused", formatted("if a; then") == "<refused>" and formatted("case $x in") == "<refused>");
+    bad = bad + expect_none("format: a final backslash stays final", settles("a  \\", "a \\") + settles("a \\\\", "a \\\\\n") + settles("a # \\", "a # \\\n"));
+    var tabs: libbash::format::Options = { indent = "\t" };
+    var tabbed: str = libbash::format::format_with("if a; then b; fi", tabs) || "<refused>";
+    bad = bad + expect_true("format: the indentation can be chosen", tabbed == "if a; then\n\tb\nfi\n");
+    return bad;
+};
+
+pro format_suite(): int = {
+    var[mut] bad: int = a_statement_is_ended_once() + edges() + coprocesses_and_descriptors_format_as_they_read();
+    bad = bad + a_here_document_keeps_the_rest_of_its_line() + a_negation_alone_keeps_its_terminator();
+    bad = bad + a_subshell_body_does_not_read_as_parameters() + a_backslash_newline_joins_what_it_joined();
+    bad = bad + a_command_loses_the_spaces_it_did_not_need();
+    bad = bad + an_if_puts_then_on_the_header_line();
+    bad = bad + a_loop_puts_do_on_the_header_line();
+    bad = bad + a_case_arm_keeps_the_layout_it_was_written_with();
+    bad = bad + a_case_arm_without_its_terminator_still_closes();
+    bad = bad + a_function_body_is_a_block_unless_it_was_a_line();
+    bad = bad + an_inline_group_keeps_something_before_its_brace();
+    bad = bad + nested_subshells_keep_their_brackets_apart();
+    bad = bad + a_bracket_gives_way_to_the_compound_inside_it();
+    bad = bad + a_redirection_is_written_as_one_piece();
+    bad = bad + a_here_document_body_is_left_exactly_as_it_was();
+    bad = bad + a_split_line_stays_split_and_gets_lined_up();
+    bad = bad + a_comment_stays_on_the_line_it_was_written_on();
+    bad = bad + blank_lines_are_kept_but_only_one();
+    bad = bad + an_ampersand_is_not_a_separator_to_drop();
+    bad = bad + quoting_and_tests_and_expansions_come_out_byte_for_byte();
+    bad = bad + a_brace_body_after_a_loop_header_stays_a_body();
+    return bad;
+};

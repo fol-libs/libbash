@@ -1,0 +1,152 @@
+// Here-documents, whose bodies begin on the line after the one that asked for them.
+
+// Note that the word coming up names a here-document delimiter.
+pro expect_delimiter(lx[mut, bor]: Lexer, strips: bol): non = {
+    lx.awaiting_delimiter = true;
+    lx.delimiter_strips = strips;
+    lx.delimiter_opened = lx.token_start;
+    lx.delimiter_text.clear();
+    return;
+};
+
+// Feed an emitted token to the delimiter being collected.
+pro collect_delimiter(lx[mut, bor]: Lexer, kind: int): non = {
+    if (tree::is_word_piece(kind)) {
+        var[mut] i: int = lx.token_start;
+        while (i < lx.pos) {
+            var b: u8 = lx.bytes[i];
+            lx.delimiter_text.push(b);
+            i = i + 1;
+        };
+        return;
+    };
+    if (kind == tree::WHITESPACE and .len(lx.delimiter_text) == 0) { return; };
+    finish_delimiter(lx);
+    return;
+};
+
+pro finish_delimiter(lx[mut, bor]: Lexer): non = {
+    if (not lx.awaiting_delimiter) { return; };
+    lx.awaiting_delimiter = false;
+    if (.len(lx.delimiter_text) == 0) { return; };
+    var parts: Unquoted = unquote([bor]lx.delimiter_text);
+    lx.delimiter_text.clear();
+    var doc: Heredoc = {
+        delimiter = parts.text,
+        strip_tabs = lx.delimiter_strips,
+        quoted = parts.quoted,
+        opened = lx.delimiter_opened,
+    };
+    lx.heredocs.push([mov]doc);
+    return;
+};
+
+// Read every body owed, in the order the operators appeared.
+pro take_heredoc_bodies(lx[mut, bor]: Lexer): non = {
+    var n: int = .len(lx.heredocs);
+    if (n == 0) { return; };
+    var[mut] i: int = 0;
+    while (i < n) {
+        var doc: Heredoc = lx.heredocs[i];
+        read_body(lx, [bor]doc);
+        i = i + 1;
+    };
+    lx.heredocs.clear();
+    return;
+};
+
+fun line_end(lx[bor]: Lexer, start: int): int = {
+    var[mut] i: int = start;
+    while (i < lx.size and lx.bytes[i] != 10) { i = i + 1; };
+    return i;
+};
+
+// Whether a line ends in a backslash that is not itself escaped.
+fun line_continues(lx[bor]: Lexer, start: int, stop: int): bol = {
+    var[mut] i: int = stop;
+    while (i > start and lx.bytes[i - 1] == 92) { i = i - 1; };
+    return .bit_and(stop - i, 1) == 1;
+};
+
+typ BodyLine: rec = {
+    taken: int,
+    text: vec[u8],
+};
+
+// The next body line as the shell reads it, and the source bytes it takes.
+// An unquoted delimiter joins lines ending in a backslash before they are compared.
+pro body_line(lx[bor]: Lexer, quoted: bol): BodyLine = {
+    var[mut] text: vec[u8] = {};
+    var[mut] start: int = lx.pos;
+    var[mut] joining: bol = true;
+    while (joining) {
+        var stop: int = line_end(lx, start);
+        joining = not quoted and stop < lx.size and line_continues(lx, start, stop);
+        var[mut] kept: int = stop;
+        if (joining) { kept = stop - 1; };
+        source::push_range([mut, bor]text, [bor]lx.bytes, start, kept);
+        start = .min(stop + 1, lx.size);
+        if (start >= lx.size) { joining = false; };
+    };
+    return { taken = start - lx.pos, text = [mov]text };
+};
+
+pro read_body(lx[mut, bor]: Lexer, doc[bor]: Heredoc): non = {
+    var body_start: int = lx.pos;
+    var width: int = .len(doc.delimiter);
+    while (lx.pos < lx.size) {
+        var line: BodyLine = body_line([bor]lx, doc.quoted);
+        var length: int = .len(line.text);
+        var[mut] indent: int = 0;
+        if (doc.strip_tabs) {
+            while (indent < length and line.text[indent] == 9) { indent = indent + 1; };
+        };
+        if (starts_with_delimiter([bor]line, indent, doc)) {
+            var body_end: int = lx.pos;
+            if (length - indent == width) {
+                lx.pos = body_end + line.taken;
+                close_body(lx, body_start, body_end);
+                return;
+            };
+            // Inside backquotes the closing one may share the delimiter's line.
+            if (line.text[indent + width] == 96 and inside_backtick([bor]lx)) {
+                lx.pos = .min(body_end + indent + width, lx.size);
+                close_body(lx, body_start, body_end);
+                return;
+            };
+        };
+        lx.pos = lx.pos + line.taken;
+    };
+    note_unclosed(lx, "<<", doc.opened);
+    var last: int = lx.pos;
+    close_body(lx, body_start, last);
+    return;
+};
+
+fun starts_with_delimiter(line[bor]: BodyLine, indent: int, doc[bor]: Heredoc): bol = {
+    var width: int = .len(doc.delimiter);
+    if (.len(line.text) - indent < width) { return false; };
+    var[mut] i: int = 0;
+    while (i < width) {
+        if (line.text[indent + i] != doc.delimiter[i]) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+// Emit the body up to `body_end`, and whatever follows it up to the cursor as its end.
+pro close_body(lx[mut, bor]: Lexer, body_start: int, body_end: int): non = {
+    var rest: int = lx.pos - body_end;
+    push_raw(lx, tree::HEREDOC_TEXT, body_end - body_start);
+    push_raw(lx, tree::HEREDOC_END, rest);
+    return;
+};
+
+// Add a token that takes no part in word or delimiter bookkeeping.
+pro push_raw(lx[mut, bor]: Lexer, kind: int, length: int): non = {
+    if (length == 0) { return; };
+    lx.at_word_start = true;
+    var token: Lexed = { kind = kind, length = length };
+    lx.tokens.push(token);
+    return;
+};

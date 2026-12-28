@@ -1,0 +1,356 @@
+// Syntax kinds: every token kind first, then every node kind, starting at SCRIPT.
+
+// Trivia.
+con[exp] WHITESPACE: int = 0;
+con[exp] NEWLINE: int = 1;
+con[exp] COMMENT: int = 2;
+con[exp] LINE_CONTINUATION: int = 3;
+
+// Word pieces.
+con[exp] TEXT: int = 4;
+con[exp] ESCAPED: int = 5;
+con[exp] SINGLE_QUOTED: int = 6;
+con[exp] ANSI_C_QUOTED: int = 7;
+con[exp] DOUBLE_QUOTE: int = 8;
+con[exp] DOLLAR: int = 9;
+con[exp] DOLLAR_NAME: int = 10;
+con[exp] DOLLAR_SPECIAL: int = 11;
+con[exp] DOLLAR_BRACE: int = 12;
+con[exp] DOLLAR_PAREN: int = 13;
+con[exp] DOLLAR_PAREN_PAREN: int = 14;
+con[exp] PARAM_OP: int = 15;
+con[exp] L_BRACKET: int = 16;
+con[exp] R_BRACKET: int = 17;
+con[exp] BACKTICK: int = 18;
+con[exp] PROC_SUB_IN: int = 19;
+con[exp] PROC_SUB_OUT: int = 20;
+con[exp] TILDE: int = 21;
+con[exp] HEREDOC_TEXT: int = 22;
+con[exp] HEREDOC_END: int = 23;
+con[exp] UNKNOWN: int = 24;
+
+// Operators.
+con[exp] AND_AND: int = 25;
+con[exp] PIPE_PIPE: int = 26;
+con[exp] PIPE: int = 27;
+con[exp] PIPE_AMP: int = 28;
+con[exp] SEMI: int = 29;
+con[exp] SEMI_SEMI: int = 30;
+con[exp] SEMI_AMP: int = 31;
+con[exp] SEMI_SEMI_AMP: int = 32;
+con[exp] AMP: int = 33;
+con[exp] L_PAREN: int = 34;
+con[exp] R_PAREN: int = 35;
+con[exp] R_PAREN_R_PAREN: int = 36;
+con[exp] L_BRACE: int = 37;
+con[exp] R_BRACE: int = 38;
+con[exp] L_BRACKET_BRACKET: int = 39;
+con[exp] R_BRACKET_BRACKET: int = 40;
+con[exp] LESS: int = 41;
+con[exp] GREAT: int = 42;
+con[exp] GREAT_GREAT: int = 43;
+con[exp] LESS_GREAT: int = 44;
+con[exp] LESS_AMP: int = 45;
+con[exp] GREAT_AMP: int = 46;
+con[exp] LESS_LESS: int = 47;
+con[exp] LESS_LESS_DASH: int = 48;
+con[exp] LESS_LESS_LESS: int = 49;
+con[exp] GREAT_PIPE: int = 50;
+con[exp] AMP_GREAT: int = 51;
+con[exp] AMP_GREAT_GREAT: int = 52;
+con[exp] EQUAL: int = 53;
+con[exp] PLUS_EQUAL: int = 54;
+con[exp] BANG: int = 55;
+
+// Reserved words.
+con[exp] IF: int = 56;
+con[exp] THEN: int = 57;
+con[exp] ELIF: int = 58;
+con[exp] ELSE: int = 59;
+con[exp] FI: int = 60;
+con[exp] WHILE: int = 61;
+con[exp] UNTIL: int = 62;
+con[exp] FOR: int = 63;
+con[exp] IN: int = 64;
+con[exp] DO: int = 65;
+con[exp] DONE: int = 66;
+con[exp] CASE: int = 67;
+con[exp] ESAC: int = 68;
+con[exp] FUNCTION: int = 69;
+con[exp] SELECT: int = 70;
+con[exp] TIME: int = 71;
+con[exp] COPROC: int = 72;
+
+// Nodes.
+con[exp] SCRIPT: int = 73;
+con[exp] COMMAND_LIST: int = 74;
+con[exp] LIST_ITEM: int = 75;
+con[exp] AND_OR_LIST: int = 76;
+con[exp] PIPELINE: int = 77;
+con[exp] SIMPLE_COMMAND: int = 78;
+con[exp] ASSIGNMENT: int = 79;
+con[exp] ARRAY_VALUE: int = 80;
+con[exp] WORD: int = 81;
+con[exp] COMMAND_SUBSTITUTION: int = 82;
+con[exp] PROCESS_SUBSTITUTION: int = 83;
+con[exp] PARAMETER_EXPANSION: int = 84;
+con[exp] SUBSCRIPT: int = 85;
+con[exp] ARITHMETIC_EXPANSION: int = 86;
+con[exp] REDIRECT: int = 87;
+con[exp] HEREDOC_BODY: int = 88;
+con[exp] FUNCTION_DEF: int = 89;
+con[exp] IF_COMMAND: int = 90;
+con[exp] ELIF_CLAUSE: int = 91;
+con[exp] ELSE_CLAUSE: int = 92;
+con[exp] WHILE_COMMAND: int = 93;
+con[exp] UNTIL_COMMAND: int = 94;
+con[exp] FOR_COMMAND: int = 95;
+con[exp] ARITH_FOR_COMMAND: int = 96;
+con[exp] SELECT_COMMAND: int = 97;
+con[exp] CASE_COMMAND: int = 98;
+con[exp] CASE_ITEM: int = 99;
+con[exp] CASE_PATTERN: int = 100;
+con[exp] SUBSHELL: int = 101;
+con[exp] GROUP: int = 102;
+con[exp] ARITH_COMMAND: int = 103;
+con[exp] COPROC_COMMAND: int = 104;
+con[exp] COND_COMMAND: int = 105;
+con[exp] COND_OR: int = 106;
+con[exp] COND_AND: int = 107;
+con[exp] COND_NOT: int = 108;
+con[exp] COND_GROUP: int = 109;
+con[exp] COND_UNARY: int = 110;
+con[exp] COND_BINARY: int = 111;
+con[exp] COND_WORD: int = 112;
+con[exp] ERROR: int = 113;
+
+fun[exp] is_node(kind: int): bol = {
+    return kind >= SCRIPT;
+};
+
+fun[exp] is_token(kind: int): bol = {
+    return kind < SCRIPT;
+};
+
+// Kinds that join with their neighbours into one word.
+fun[exp] is_word_piece(kind: int): bol = {
+    return (kind >= TEXT and kind <= TILDE) or kind == R_BRACE;
+};
+
+fun[exp] is_redirect_operator(kind: int): bol = {
+    return kind >= LESS and kind <= AMP_GREAT_GREAT;
+};
+
+// Whitespace, comments and line continuations. Newlines are not trivia.
+fun[exp] is_trivia(kind: int): bol = {
+    return kind == WHITESPACE or kind == COMMENT or kind == LINE_CONTINUATION;
+};
+
+fun[exp] is_heredoc_piece(kind: int): bol = {
+    return kind == HEREDOC_TEXT or kind == HEREDOC_END;
+};
+
+// Kinds whose parenthesis a later `)` closes.
+fun[exp] opens_paren(kind: int): bol = {
+    return kind == L_PAREN or kind == DOLLAR_PAREN or kind == DOLLAR_PAREN_PAREN
+    or kind == PROC_SUB_IN or kind == PROC_SUB_OUT;
+};
+
+fun[exp] kind_name(kind: int): str = {
+    when(kind) {
+        case(0) { return "Whitespace"; }
+        case(1) { return "Newline"; }
+        case(2) { return "Comment"; }
+        case(3) { return "LineContinuation"; }
+        case(4) { return "Text"; }
+        case(5) { return "Escaped"; }
+        case(6) { return "SingleQuoted"; }
+        case(7) { return "AnsiCQuoted"; }
+        case(8) { return "DoubleQuote"; }
+        case(9) { return "Dollar"; }
+        case(10) { return "DollarName"; }
+        case(11) { return "DollarSpecial"; }
+        case(12) { return "DollarBrace"; }
+        case(13) { return "DollarParen"; }
+        case(14) { return "DollarParenParen"; }
+        case(15) { return "ParamOp"; }
+        case(16) { return "LBracket"; }
+        case(17) { return "RBracket"; }
+        case(18) { return "Backtick"; }
+        case(19) { return "ProcSubIn"; }
+        case(20) { return "ProcSubOut"; }
+        case(21) { return "Tilde"; }
+        case(22) { return "HeredocText"; }
+        case(23) { return "HeredocEnd"; }
+        case(24) { return "Unknown"; }
+        case(25) { return "AndAnd"; }
+        case(26) { return "PipePipe"; }
+        case(27) { return "Pipe"; }
+        case(28) { return "PipeAmp"; }
+        case(29) { return "Semi"; }
+        case(30) { return "SemiSemi"; }
+        case(31) { return "SemiAmp"; }
+        case(32) { return "SemiSemiAmp"; }
+        case(33) { return "Amp"; }
+        case(34) { return "LParen"; }
+        case(35) { return "RParen"; }
+        case(36) { return "RParenRParen"; }
+        case(37) { return "LBrace"; }
+        case(38) { return "RBrace"; }
+        case(39) { return "LBracketBracket"; }
+        case(40) { return "RBracketBracket"; }
+        case(41) { return "Less"; }
+        case(42) { return "Great"; }
+        case(43) { return "GreatGreat"; }
+        case(44) { return "LessGreat"; }
+        case(45) { return "LessAmp"; }
+        case(46) { return "GreatAmp"; }
+        case(47) { return "LessLess"; }
+        case(48) { return "LessLessDash"; }
+        case(49) { return "LessLessLess"; }
+        case(50) { return "GreatPipe"; }
+        case(51) { return "AmpGreat"; }
+        case(52) { return "AmpGreatGreat"; }
+        case(53) { return "Equal"; }
+        case(54) { return "PlusEqual"; }
+        case(55) { return "Bang"; }
+        case(56) { return "If"; }
+        case(57) { return "Then"; }
+        case(58) { return "Elif"; }
+        case(59) { return "Else"; }
+        case(60) { return "Fi"; }
+        case(61) { return "While"; }
+        case(62) { return "Until"; }
+        case(63) { return "For"; }
+        case(64) { return "In"; }
+        case(65) { return "Do"; }
+        case(66) { return "Done"; }
+        case(67) { return "Case"; }
+        case(68) { return "Esac"; }
+        case(69) { return "Function"; }
+        case(70) { return "Select"; }
+        case(71) { return "Time"; }
+        case(72) { return "Coproc"; }
+        case(73) { return "Script"; }
+        case(74) { return "CommandList"; }
+        case(75) { return "ListItem"; }
+        case(76) { return "AndOrList"; }
+        case(77) { return "Pipeline"; }
+        case(78) { return "SimpleCommand"; }
+        case(79) { return "Assignment"; }
+        case(80) { return "ArrayValue"; }
+        case(81) { return "Word"; }
+        case(82) { return "CommandSubstitution"; }
+        case(83) { return "ProcessSubstitution"; }
+        case(84) { return "ParameterExpansion"; }
+        case(85) { return "Subscript"; }
+        case(86) { return "ArithmeticExpansion"; }
+        case(87) { return "Redirect"; }
+        case(88) { return "HeredocBody"; }
+        case(89) { return "FunctionDef"; }
+        case(90) { return "IfCommand"; }
+        case(91) { return "ElifClause"; }
+        case(92) { return "ElseClause"; }
+        case(93) { return "WhileCommand"; }
+        case(94) { return "UntilCommand"; }
+        case(95) { return "ForCommand"; }
+        case(96) { return "ArithForCommand"; }
+        case(97) { return "SelectCommand"; }
+        case(98) { return "CaseCommand"; }
+        case(99) { return "CaseItem"; }
+        case(100) { return "CasePattern"; }
+        case(101) { return "Subshell"; }
+        case(102) { return "Group"; }
+        case(103) { return "ArithCommand"; }
+        case(104) { return "CoprocCommand"; }
+        case(105) { return "CondCommand"; }
+        case(106) { return "CondOr"; }
+        case(107) { return "CondAnd"; }
+        case(108) { return "CondNot"; }
+        case(109) { return "CondGroup"; }
+        case(110) { return "CondUnary"; }
+        case(111) { return "CondBinary"; }
+        case(112) { return "CondWord"; }
+        case(113) { return "Error"; }
+        * { return "Unknown"; }
+    };
+};
+
+// The fixed spelling of a kind, or "" when it has none.
+fun[exp] static_text(kind: int): str = {
+    when(kind) {
+        case(25) { return "&&"; }
+        case(26) { return "||"; }
+        case(27) { return "|"; }
+        case(28) { return "|&"; }
+        case(29) { return ";"; }
+        case(30) { return ";;"; }
+        case(31) { return ";&"; }
+        case(32) { return ";;&"; }
+        case(33) { return "&"; }
+        case(34) { return "("; }
+        case(35) { return ")"; }
+        case(36) { return "))"; }
+        case(37) { return "{"; }
+        case(38) { return "}"; }
+        case(39) { return "[["; }
+        case(40) { return "]]"; }
+        case(41) { return "<"; }
+        case(42) { return ">"; }
+        case(43) { return ">>"; }
+        case(44) { return "<>"; }
+        case(45) { return "<&"; }
+        case(46) { return ">&"; }
+        case(47) { return "<<"; }
+        case(48) { return "<<-"; }
+        case(49) { return "<<<"; }
+        case(50) { return ">|"; }
+        case(51) { return "&>"; }
+        case(52) { return "&>>"; }
+        case(53) { return "="; }
+        case(54) { return "+="; }
+        case(55) { return "!"; }
+        case(56) { return "if"; }
+        case(57) { return "then"; }
+        case(58) { return "elif"; }
+        case(59) { return "else"; }
+        case(60) { return "fi"; }
+        case(61) { return "while"; }
+        case(62) { return "until"; }
+        case(63) { return "for"; }
+        case(64) { return "in"; }
+        case(65) { return "do"; }
+        case(66) { return "done"; }
+        case(67) { return "case"; }
+        case(68) { return "esac"; }
+        case(69) { return "function"; }
+        case(70) { return "select"; }
+        case(71) { return "time"; }
+        case(72) { return "coproc"; }
+        * { return ""; }
+    };
+};
+
+// The reserved word this text spells, or -1.
+fun[exp] reserved_word(text: str): int = {
+    when(text) {
+        case("if") { return IF; }
+        case("then") { return THEN; }
+        case("elif") { return ELIF; }
+        case("else") { return ELSE; }
+        case("fi") { return FI; }
+        case("while") { return WHILE; }
+        case("until") { return UNTIL; }
+        case("for") { return FOR; }
+        case("in") { return IN; }
+        case("do") { return DO; }
+        case("done") { return DONE; }
+        case("case") { return CASE; }
+        case("esac") { return ESAC; }
+        case("function") { return FUNCTION; }
+        case("select") { return SELECT; }
+        case("time") { return TIME; }
+        case("coproc") { return COPROC; }
+        * { return -1; }
+    };
+};

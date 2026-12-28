@@ -1,0 +1,114 @@
+// Tree construction, one token at a time, over an offset the builder owns.
+
+typ[exp] Checkpoint: rec = {
+    depth: int,
+    index: int,
+    offset: int,
+};
+
+// `base` is where this frame's children begin in the pending stack.
+typ Frame: rec = {
+    kind: int,
+    start: int,
+    base: int,
+};
+
+typ[exp] Builder: rec = {
+    source: source::Source,
+    offset: int,
+    frames: vec[Frame],
+    pending: vec[int],
+    elems: vec[Element],
+    kids: vec[int],
+};
+
+pro[exp] new_builder(src: source::Source, root: int): Builder = {
+    var first: Frame = { kind = root, start = 0, base = 0 };
+    return {
+        source = [mov]src,
+        offset = 0,
+        frames = {first},
+        pending = {},
+        elems = {},
+        kids = {},
+    };
+};
+
+pro[exp] start_node(b[mut, bor]: Builder, kind: int): non = {
+    var frame: Frame = { kind = kind, start = b.offset, base = .len(b.pending) };
+    b.frames.push(frame);
+    return;
+};
+
+// Add a token at the cursor; a length past the end of the source is clamped.
+pro[exp] add_token(b[mut, bor]: Builder, kind: int, length: int): non = {
+    var start: int = b.offset;
+    var stop: int = .min(start + length, .len(b.source.bytes));
+    b.offset = stop;
+    var token: Element = { kind = kind, start = start, stop = stop, first = -1, count = 0 };
+    b.elems.push(token);
+    b.pending.push(.len(b.elems) - 1);
+    return;
+};
+
+pro close_frame(b[mut, bor]: Builder): int = {
+    var top: int = .len(b.frames) - 1;
+    var kind: int = b.frames[top].kind;
+    var start: int = b.frames[top].start;
+    var base: int = b.frames[top].base;
+    b.frames.truncate(top);
+    var first: int = .len(b.kids);
+    var n: int = .len(b.pending);
+    var[mut] i: int = base;
+    while (i < n) {
+        var id: int = b.pending[i];
+        b.kids.push(id);
+        i = i + 1;
+    };
+    b.pending.truncate(base);
+    var node: Element = { kind = kind, start = start, stop = b.offset, first = first, count = n - base };
+    b.elems.push(node);
+    return .len(b.elems) - 1;
+};
+
+// Close the innermost open node; the root stays open.
+pro[exp] finish_node(b[mut, bor]: Builder): non = {
+    if (.len(b.frames) <= 1) { return; };
+    var id: int = close_frame(b);
+    b.pending.push(id);
+    return;
+};
+
+fun[exp] checkpoint(b[bor]: Builder): Checkpoint = {
+    return { depth = .len(b.frames), index = .len(b.pending), offset = b.offset };
+};
+
+// Open a node retroactively, adopting everything added since the checkpoint.
+pro[exp] start_node_at(b[mut, bor]: Builder, pos: Checkpoint, kind: int): non = {
+    if (pos.depth != .len(b.frames) or pos.index > .len(b.pending)) {
+        start_node(b, kind);
+        return;
+    };
+    var frame: Frame = { kind = kind, start = pos.offset, base = pos.index };
+    b.frames.push(frame);
+    return;
+};
+
+// Close every open node; source nobody accounted for lands in an ERROR node.
+pro[exp] build(b: Builder): Tree = {
+    var[mut] own: Builder = [mov]b;
+    while (.len(own.frames) > 1) { finish_node([mut, bor]own); };
+    var remaining: int = .len(own.source.bytes) - own.offset;
+    if (remaining > 0) {
+        start_node([mut, bor]own, ERROR);
+        add_token([mut, bor]own, UNKNOWN, remaining);
+        finish_node([mut, bor]own);
+    };
+    var root: int = close_frame([mut, bor]own);
+    return {
+        source = [mov]own.source,
+        elems = [mov]own.elems,
+        kids = [mov]own.kids,
+        root = root,
+    };
+};

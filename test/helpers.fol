@@ -1,0 +1,151 @@
+// Checks shared by the suites, and compact renderings of what the parser produced.
+
+use std: pkg = {"std"};
+use libbash: loc = {"../src"};
+
+pro expect_true(label: str, ok: bol): int = {
+    if (ok) {
+        std::io::echo_str("ok   " + label);
+        return 0;
+    };
+    std::io::echo_str("FAIL " + label);
+    return 1;
+};
+
+// Report a group of cases by how many of them failed.
+pro expect_none(label: str, failed: int): int = {
+    return expect_true(label, failed == 0);
+};
+
+// 0 when two strings agree, or 1 after printing both.
+pro same(input: str, got: str, want: str): int = {
+    if (got == want) { return 0; };
+    std::io::echo_str("  input: " + input + "\n  want:  " + want + "\n  got:   " + got);
+    return 1;
+};
+
+// 0 when a condition holds of an input, or 1 after printing the input.
+pro holds(input: str, ok: bol): int = {
+    if (ok) { return 0; };
+    std::io::echo_str("  input: " + input);
+    return 1;
+};
+
+fun joined(parts: vec[str]): str = {
+    return std::strn::join(parts, "|");
+};
+
+// Every token as `Kind[text]`.
+pro token_list(text: str): str = {
+    var src: libbash::source::Source = libbash::source::new_source(text);
+    var lexing: libbash::lex::Lexing = libbash::lex::lex(text);
+    var[mut] out: vec[str] = {};
+    var[mut] offset: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(lexing.tokens)) {
+        var kind: int = lexing.tokens[i].kind;
+        var next: int = offset + lexing.tokens[i].length;
+        out.push(libbash::tree::kind_name(kind) + "[" + libbash::source::slice([bor]src, offset, next) + "]");
+        offset = next;
+        i = i + 1;
+    };
+    return std::strn::join(out, " ");
+};
+
+pro lexes(text: str, want: str): int = {
+    return same(text, token_list(text), want);
+};
+
+// How many elements of a kind a script parses into.
+pro count_of(text: str, kind: int): int = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return .len(found_in([bor]parsed.tree, kind));
+};
+
+// The elements of a kind anywhere in a tree, outermost first.
+pro found_in(t[bor]: libbash::tree::Tree, kind: int): vec[int] = {
+    var[mut] out: vec[int] = {};
+    collect(t, t.root, kind, [mut, bor]out);
+    return out;
+};
+
+pro collect(t[bor]: libbash::tree::Tree, id: int, kind: int, out[mut, bor]: vec[int]): non = {
+    if (libbash::tree::kind_of(t, id) == kind) { out.push(id); };
+    if (not libbash::tree::element_is_node(t, id)) { return; };
+    var n: int = libbash::tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        collect(t, libbash::tree::child(t, id, i), kind, out);
+        i = i + 1;
+    };
+    return;
+};
+
+// The text of every element of a kind.
+pro texts(text: str, kind: int): str = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    var ids: vec[int] = found_in([bor]parsed.tree, kind);
+    return texts_of([bor]parsed.tree, [bor]ids);
+};
+
+fun texts_of(t[bor]: libbash::tree::Tree, ids[bor]: vec[int]): str = {
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        out.push(libbash::tree::element_text(t, ids[i]));
+        i = i + 1;
+    };
+    return joined(out);
+};
+
+// What each word stands for, with `?` for one that is not known.
+fun literals_of(t[bor]: libbash::tree::Tree, ids[bor]: vec[int]): str = {
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        out.push(literal_of(t, ids[i]));
+        i = i + 1;
+    };
+    return joined(out);
+};
+
+fun literal_of(t[bor]: libbash::tree::Tree, word: int): str = {
+    var found: libbash::ast::Literal = libbash::ast::literal(t, word);
+    if (not found.known) { return "?"; };
+    return found.text;
+};
+
+pro messages(text: str): str = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(parsed.errors)) {
+        out.push(parsed.errors[i].message);
+        i = i + 1;
+    };
+    return joined(out);
+};
+
+pro is_clean(text: str): bol = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return libbash::parse::is_clean([bor]parsed);
+};
+
+// Whether a script parses with no findings, no error nodes and no lost text.
+pro parses(text: str): bol = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    if (not libbash::parse::is_clean([bor]parsed)) { return false; };
+    var root: int = parsed.tree.root;
+    if (libbash::tree::has_errors([bor]parsed.tree, root)) { return false; };
+    return libbash::tree::reconstruct([bor]parsed.tree) == text;
+};
+
+pro all_parse(label: str, scripts: vec[str]): int = {
+    var[mut] bad: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        bad = bad + holds(scripts[i], parses(scripts[i]));
+        i = i + 1;
+    };
+    return expect_none(label, bad);
+};

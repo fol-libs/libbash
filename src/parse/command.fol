@@ -1,0 +1,202 @@
+// Lists, and-or chains, pipelines, and the simple command at the bottom of them.
+
+// How deep command lists may nest.
+con MAX_DEPTH: int = 96;
+
+pro script(p[mut, bor]: Parser): non = {
+    command_list_until(p, CLOSE_NONE);
+    while (not at_end([bor]p)) {
+        var before: int = p.pos;
+        complain(p, "this is not something a command can start with");
+        recover(p, CLOSE_NONE);
+        if (p.pos == before) { bump(p); };
+        command_list_until(p, CLOSE_NONE);
+    };
+    return;
+};
+
+fun at_closer(p[bor]: Parser, closer: int): bol = {
+    if (closer == CLOSE_NONE) { return false; };
+    var kind: int = peek(p);
+    if (closer == CLOSE_CASE) {
+        return kind == tree::SEMI_SEMI or kind == tree::SEMI_AMP or kind == tree::SEMI_SEMI_AMP;
+    };
+    return kind == closer;
+};
+
+fun at_separator(p[bor]: Parser): bol = {
+    var kind: int = peek(p);
+    return kind == tree::SEMI or kind == tree::AMP or kind == tree::NEWLINE;
+};
+
+// The reserved words that close a body, and so end the list inside it.
+fun at_list_end(p[bor]: Parser): bol = {
+    var kind: int = next_keyword(p);
+    return kind == tree::FI or kind == tree::DONE or kind == tree::ESAC or kind == tree::THEN
+    or kind == tree::ELIF or kind == tree::ELSE or kind == tree::DO or kind == tree::R_BRACE;
+};
+
+// Take the token that went wrong, then run to the next place a command could start.
+pro recover(p[mut, bor]: Parser, closer: int): non = {
+    start(p, tree::ERROR);
+    if (not at_end([bor]p) and not at_guard([bor]p)) { bump(p); };
+    while (not at_end([bor]p) and not at_closer([bor]p, closer) and not at_separator([bor]p)
+        and not at_list_end([bor]p) and not at_guard([bor]p)) {
+        bump(p);
+    };
+    finish(p);
+    return;
+};
+
+// A run of statements, stopping before the closer without consuming it.
+pro command_list_until(p[mut, bor]: Parser, closer: int): non = {
+    if (p.depth >= MAX_DEPTH) {
+        complain(p, "this is nested too deeply to parse");
+        while (not at_end([bor]p) and not at_closer([bor]p, closer)) { bump(p); };
+        return;
+    };
+    p.depth = p.depth + 1;
+    start(p, tree::COMMAND_LIST);
+    while (true) {
+        skip_newlines(p);
+        if (at_end([bor]p) or at_closer([bor]p, closer) or at_list_end([bor]p) or at_guard([bor]p)) { break; };
+        var before: int = p.pos;
+        list_item(p);
+        if (p.pos == before) {
+            complain(p, "this is not something a command can start with");
+            recover(p, closer);
+        };
+    };
+    finish(p);
+    p.depth = p.depth - 1;
+    return;
+};
+
+// One statement, and whatever terminates it.
+pro list_item(p[mut, bor]: Parser): non = {
+    start(p, tree::LIST_ITEM);
+    and_or(p);
+    if (at_separator([bor]p)) { bump(p); };
+    finish(p);
+    return;
+};
+
+fun at_and_or(p[bor]: Parser): bol = {
+    var kind: int = peek(p);
+    return kind == tree::AND_AND or kind == tree::PIPE_PIPE;
+};
+
+fun at_pipe(p[bor]: Parser): bol = {
+    var kind: int = peek(p);
+    return kind == tree::PIPE or kind == tree::PIPE_AMP;
+};
+
+// Take an operator that needs something after it; at the end of input the line is unfinished.
+pro joining_operator(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    var text: str = tree::static_text(peek([bor]p));
+    bump(p);
+    skip_newlines(p);
+    if (not at_end([bor]p)) { return; };
+    var where_at: source::Span = source::span(opened, opened + .len(text));
+    var[mut] found: diag::Diag = diag::new_diag(where_at, "this `" + text + "` has nothing after it");
+    found.unfinished = true;
+    p.errors.push([mov]found);
+    return;
+};
+
+// `a && b || c`. A lone pipeline gets no node of its own.
+pro and_or(p[mut, bor]: Parser): non = {
+    var from: tree::Checkpoint = mark(p);
+    pipeline(p);
+    if (not at_and_or([bor]p)) { return; };
+    start_from(p, from, tree::AND_OR_LIST);
+    while (at_and_or([bor]p)) {
+        joining_operator(p);
+        pipeline(p);
+    };
+    finish(p);
+    return;
+};
+
+// `! time a | b`: `!` may repeat, `time` is taken once, in either order.
+pro pipeline(p[mut, bor]: Parser): non = {
+    var from: tree::Checkpoint = mark(p);
+    var[mut] prefixed: bol = false;
+    var[mut] timed: bol = false;
+    var[mut] looking: bol = true;
+    while (looking) {
+        if (eat_keyword(p, tree::BANG)) {
+            prefixed = true;
+        } else if (not timed and eat_keyword(p, tree::TIME)) {
+            prefixed = true;
+            timed = true;
+        } else {
+            looking = false;
+        };
+    };
+    if (prefixed) { start_from(p, from, tree::PIPELINE); };
+    command(p);
+    if (not prefixed) {
+        if (not at_pipe([bor]p)) { return; };
+        start_from(p, from, tree::PIPELINE);
+    };
+    while (at_pipe([bor]p)) {
+        joining_operator(p);
+        command(p);
+    };
+    finish(p);
+    return;
+};
+
+// One command: compound, a function definition, or a simple command.
+pro command(p[mut, bor]: Parser): non = {
+    if (not descend(p)) {
+        if (not at_end([bor]p)) { bump_error(p); };
+        return;
+    };
+    if (at_keyword([bor]p, tree::BANG)) {
+        complain(p, "`!` can only negate a whole pipeline, and only at its head");
+        bump_error(p);
+    } else if (at_keyword([bor]p, tree::COPROC)) {
+        coproc_command(p);
+    } else if (not compound_command(p)) {
+        if (at_function_definition([bor]p)) { function_definition(p); }
+        else { simple_command(p); };
+    };
+    ascend(p);
+    return;
+};
+
+// Builtins whose arguments are parsed as assignments rather than as words.
+fun at_declaration(p[bor]: Parser): bol = {
+    var index: int = significant(p, 0);
+    return text_is(p, index, "declare") or text_is(p, index, "typeset") or text_is(p, index, "local")
+    or text_is(p, index, "export") or text_is(p, index, "readonly");
+};
+
+// `name=value ... command arg ... >file`, in any order the shell allows.
+pro simple_command(p[mut, bor]: Parser): non = {
+    start(p, tree::SIMPLE_COMMAND);
+    var[mut] named: bol = false;
+    var[mut] assigns: bol = true;
+    var[mut] before: int = -1;
+    while (p.pos != before) {
+        before = p.pos;
+        if (at_redirect([bor]p)) {
+            redirect(p);
+        } else if (assigns and at_assignment([bor]p)) {
+            assignment(p);
+        } else if (at_word([bor]p)) {
+            if (not named) {
+                assigns = at_declaration([bor]p);
+                named = true;
+            };
+            word(p);
+        } else {
+            break;
+        };
+    };
+    finish(p);
+    return;
+};

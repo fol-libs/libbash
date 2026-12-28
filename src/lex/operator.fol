@@ -1,0 +1,56 @@
+// Control and redirection operators, longest match first.
+
+fun[exp] starts_operator(c: int): bol = {
+    return c == 59 or c == 38 or c == 124 or c == 60 or c == 62 or c == 40 or c == 41;
+};
+
+pro take(lx[mut, bor]: Lexer, width: int, kind: int): int = {
+    lx.pos = lx.pos + width;
+    return kind;
+};
+
+pro operator(lx[mut, bor]: Lexer): int = {
+    var a: int = peek([bor]lx);
+    var b: int = peek_ahead([bor]lx, 1);
+    var c: int = peek_ahead([bor]lx, 2);
+    // A process substitution is a word whose inside is read like `$(...)`.
+    if ((a == 60 or a == 62) and b == 40) {
+        lx.pos = lx.pos + 2;
+        push_mode(lx, MODE_COMMAND_SUB);
+        if (a == 60) { return tree::PROC_SUB_IN; };
+        return tree::PROC_SUB_OUT;
+    };
+    if (a == 59) {
+        if (b == 59 and c == 38) { return take(lx, 3, tree::SEMI_SEMI_AMP); };
+        if (b == 59) { return take(lx, 2, tree::SEMI_SEMI); };
+        if (b == 38) { return take(lx, 2, tree::SEMI_AMP); };
+        return take(lx, 1, tree::SEMI);
+    };
+    if (a == 38) {
+        if (b == 62 and c == 62) { return take(lx, 3, tree::AMP_GREAT_GREAT); };
+        if (b == 38) { return take(lx, 2, tree::AND_AND); };
+        if (b == 62) { return take(lx, 2, tree::AMP_GREAT); };
+        return take(lx, 1, tree::AMP);
+    };
+    if (a == 124) {
+        if (b == 124) { return take(lx, 2, tree::PIPE_PIPE); };
+        if (b == 38) { return take(lx, 2, tree::PIPE_AMP); };
+        return take(lx, 1, tree::PIPE);
+    };
+    if (a == 60) {
+        if (b == 60 and c == 45) { return take(lx, 3, tree::LESS_LESS_DASH); };
+        if (b == 60 and c == 60) { return take(lx, 3, tree::LESS_LESS_LESS); };
+        if (b == 60) { return take(lx, 2, tree::LESS_LESS); };
+        if (b == 62) { return take(lx, 2, tree::LESS_GREAT); };
+        if (b == 38) { return take(lx, 2, tree::LESS_AMP); };
+        return take(lx, 1, tree::LESS);
+    };
+    if (a == 62) {
+        if (b == 62) { return take(lx, 2, tree::GREAT_GREAT); };
+        if (b == 38) { return take(lx, 2, tree::GREAT_AMP); };
+        if (b == 124) { return take(lx, 2, tree::GREAT_PIPE); };
+        return take(lx, 1, tree::GREAT);
+    };
+    if (a == 40) { return take(lx, 1, tree::L_PAREN); };
+    return take(lx, 1, tree::R_PAREN);
+};

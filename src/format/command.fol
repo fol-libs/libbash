@@ -1,0 +1,239 @@
+// Commands that are a line: simple commands, pipelines, `&&` lists, redirections and brackets.
+
+fun joins(kind: int): bol = {
+    return kind == tree::AND_AND or kind == tree::PIPE_PIPE or kind == tree::PIPE or kind == tree::PIPE_AMP;
+};
+
+// Commands with an operator between them. A break the author wrote after one stays.
+pro joined(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var[mut] indented: bol = false;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (took_filler(f, t, c)) {
+        } else if (kind == tree::BANG or kind == tree::TIME or kind == tree::COPROC) {
+            spaced_copy(f, t, c);
+            put_space(f);
+        } else if (joins(kind)) {
+            spaced_copy(f, t, c);
+            if (broken_after(t, id, i + 1)) {
+                if (not indented) {
+                    indent(f);
+                    indented = true;
+                };
+                // A here-document body or its comment comes next, on this line's break.
+                if (f.awaiting) { put_space(f); }
+                else { put_line(f); };
+            } else {
+                put_space(f);
+            };
+        } else if (tree::element_is_node(t, c)) {
+            command(f, t, c);
+        } else {
+            spaced_copy(f, t, c);
+        };
+        i = i + 1;
+    };
+    if (indented) { dedent(f); };
+    return;
+};
+
+// Whether a line break comes before the next thing worth writing.
+fun broken_after(t[bor]: tree::Tree, id: int, from: int): bol = {
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = from;
+    while (i < n) {
+        var kind: int = tree::kind_of(t, tree::child(t, id, i));
+        if (not tree::is_trivia(kind)) { return kind == tree::NEWLINE; };
+        i = i + 1;
+    };
+    return false;
+};
+
+// Whether a backslash-newline, or a run of them, has no blank on either side: it joins two halves.
+fun joins_halves(t[bor]: tree::Tree, id: int): bol = {
+    var[mut] left: int = t.elems[id].start;
+    while (joined_before(t, left)) { left = left - 2; };
+    var[mut] right: int = t.elems[id].stop;
+    while (joined_before(t, right + 2)) { right = right + 2; };
+    if (left == 0 or right >= source::size([bor]t.source)) { return false; };
+    return not source::is_space(source::byte_at([bor]t.source.bytes, left - 1))
+    and not source::is_space(source::byte_at([bor]t.source.bytes, right));
+};
+
+// `cmd arg arg >file`. A backslash-newline is kept, and the lines under it indented.
+pro simple_command(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var[mut] indented: bol = false;
+    var[mut] joined_on: bol = false;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (kind == tree::LINE_CONTINUATION and joins_halves(t, c)) {
+            copy(f, t, c);
+            joined_on = true;
+        } else if (kind == tree::LINE_CONTINUATION) {
+            put_space(f);
+            push(f, "\\");
+            if (not indented) {
+                indent(f);
+                indented = true;
+            };
+            put_line(f);
+        } else if (took_filler(f, t, c)) {
+        } else if (kind == tree::REDIRECT) {
+            redirect(f, t, c);
+            joined_on = false;
+        } else {
+            if (not joined_on) { put_space(f); };
+            copy(f, t, c);
+            joined_on = false;
+        };
+        i = i + 1;
+    };
+    if (indented) { dedent(f); };
+    return;
+};
+
+pro coproc(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        if (took_filler(f, t, c)) {
+        } else if (t.elems[c].kind != tree::WORD and tree::element_is_node(t, c)) {
+            command(f, t, c);
+        } else {
+            copy(f, t, c);
+            put_space(f);
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+// A delimiter that a backslash-newline cuts off from its operator is not read as one.
+fun opens_body(t[bor]: tree::Tree, redirect: int): bol = {
+    if (tree::child_of(t, redirect, tree::LINE_CONTINUATION) >= 0) { return false; };
+    return tree::child_of(t, redirect, tree::LESS_LESS) >= 0 or tree::child_of(t, redirect, tree::LESS_LESS_DASH) >= 0;
+};
+
+// `2>&1`, `>file`, `<<EOF`, written with no space inside, except before a target that would
+// weld itself to the operator: `> >(tee log)`.
+pro redirect(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var[mut] out: vec[u8] = {};
+    var[mut] past_operator: bol = false;
+    var[mut] target_begun: bol = false;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (not tree::is_trivia(kind) and kind != tree::NEWLINE) {
+            var start: int = t.elems[c].start;
+            var stop: int = t.elems[c].stop;
+            if (past_operator and not target_begun and start < stop) {
+                target_begun = true;
+                if (lex::starts_operator(source::byte_at([bor]t.source.bytes, start))) { out.push(32); };
+            };
+            source::push_range([mut, bor]out, [bor]t.source.bytes, start, stop);
+            if (tree::is_redirect_operator(kind)) { past_operator = true; };
+        };
+        i = i + 1;
+    };
+    // A descriptor split off by a backslash-newline stays joined to its operator.
+    if (not joined_before(t, t.elems[id].start)) { put_space(f); };
+    var width: int = .len(out);
+    push_range(f, [bor]out, 0, width);
+    f.awaiting = f.awaiting or opens_body(t, id);
+    f.last_line = resume_line(t, id);
+    return;
+};
+
+// Whether the last statement inside is a `!` with no command after it.
+fun ends_negating(t[bor]: tree::Tree, id: int): bol = {
+    var[mut] i: int = tree::child_count(t, id) - 1;
+    while (i >= 0) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        var empty: bol = t.elems[c].start == t.elems[c].stop;
+        if (tree::is_node(kind) and not empty) {
+            var holds_last: bol = kind == tree::COMMAND_LIST or kind == tree::LIST_ITEM or kind == tree::PIPELINE or kind == tree::AND_OR_LIST;
+            return holds_last and ends_negating(t, c);
+        };
+        if (kind == tree::BANG) { return true; };
+        var closing: bol = empty or kind == tree::R_PAREN or kind == tree::SEMI or kind == tree::SEMI_SEMI or kind == tree::SEMI_SEMI_AMP;
+        if (not closing and kind != tree::NEWLINE and not tree::is_trivia(kind)) { return false; };
+        i = i - 1;
+    };
+    return false;
+};
+
+// `{ ... }` and `( ... )`, with a space inside the brackets of an inline one.
+pro bracketed(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int, opener: int, closer: int): non = {
+    var inline: bol = on_one_line(t, id);
+    var[mut] layout: int = LAYOUT_BLOCK;
+    if (inline) { layout = LAYOUT_INLINE; };
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (took_filler(f, t, c)) {
+        } else if (kind == opener) {
+            copy(f, t, c);
+            if (inline) {
+                put_space(f);
+            } else {
+                open_body(f);
+            };
+        } else if (kind == closer) {
+            if (not inline) {
+                dedent(f);
+                put_break(f);
+            } else {
+                // A `}` is only reserved after a terminator, and a `!` alone needs one.
+                if (closer == tree::R_BRACE or ends_negating(t, id)) { end_statement(f); };
+                put_space(f);
+            };
+            copy(f, t, c);
+        } else if (kind == tree::COMMAND_LIST) {
+            command_list(f, t, c, layout);
+        } else if (kind == tree::REDIRECT) {
+            redirect(f, t, c);
+        } else {
+            spaced_copy(f, t, c);
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+pro function_def(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var has_parens: bol = tree::child_of(t, id, tree::L_PAREN) >= 0;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (took_filler(f, t, c)) {
+        } else if (kind == tree::L_PAREN or kind == tree::R_PAREN or kind == tree::WORD) {
+            copy(f, t, c);
+        } else if (kind == tree::FUNCTION) {
+            copy(f, t, c);
+            put_space(f);
+        } else if (tree::element_is_node(t, c)) {
+            // `function f ( a )` on one line reads as the start of `f()`.
+            if (kind == tree::SUBSHELL and not has_parens and not f.awaiting) { put_line(f); }
+            else { put_space(f); };
+            command(f, t, c);
+        } else {
+            spaced_copy(f, t, c);
+        };
+        i = i + 1;
+    };
+    return;
+};

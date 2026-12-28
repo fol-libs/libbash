@@ -1,0 +1,107 @@
+// Sweeps: rules that hold of every input, checked over every short script and every cut of a long one.
+
+// The first rule a script breaks, or "" when it keeps them all.
+pro broken_rule(text: str): str = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    if (libbash::tree::reconstruct([bor]parsed.tree) != text) { return "the tree lost text"; };
+    if (not tiles(text)) { return "the tokens do not tile the text"; };
+    if (not libbash::parse::is_clean([bor]parsed)) { return ""; };
+    var root: int = parsed.tree.root;
+    if (libbash::tree::has_errors([bor]parsed.tree, root)) { return "an error node with no finding"; };
+    if (has_empty_command([bor]parsed.tree)) { return ""; };
+    return broken_format(text);
+};
+
+// Whether a command or a list is missing where one should be, which the parser lets through.
+pro has_empty_command(t[bor]: libbash::tree::Tree): bol = {
+    return holds_empty(t, libbash::tree::SIMPLE_COMMAND) or holds_empty(t, libbash::tree::COMMAND_LIST);
+};
+
+pro holds_empty(t[bor]: libbash::tree::Tree, kind: int): bol = {
+    var found: vec[int] = found_in(t, kind);
+    var[mut] i: int = 0;
+    while (i < .len(found)) {
+        if (libbash::tree::child_count(t, found[i]) == 0) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+pro broken_format(text: str): str = {
+    var once: str = formatted(text);
+    var twice: str = formatted(once);
+    if (twice == "<refused>") { return "the formatted script is refused: " + once; };
+    if (twice != once) { return "formatting again changed: " + once; };
+    if (outline(once) != outline(text)) { return "formatting changed the tree: " + once; };
+    return "";
+};
+
+pro keeps_the_rules(text: str): int = {
+    var broken: str = broken_rule(text);
+    if (broken == "") { return 0; };
+    std::io::echo_str("  input: " + text + "\n  " + broken);
+    return 1;
+};
+
+fun fragments(): vec[str] = {
+    return {
+        "a", "x=1", "$x", "\"q\"", "$(b)", "\n", ";", "&", "|", "&&", "!", "(", ")", "{", "}", "[[", "]]", "if", "then", "fi",
+        "for", "in", "do", "done", "case", "esac", ";;", "<<E", "\nE\n", ">f", "#c", "\\\n", "f()", "time", "coproc", "((", "))",
+    };
+};
+
+// Every script of up to three fragments.
+pro short_scripts(): int = {
+    var parts: vec[str] = fragments();
+    var n: int = .len(parts);
+    var[mut] bad: int = 0;
+    var[mut] i: int = 0;
+    while (i < n * n * n and bad < 5) {
+        var pair: str = parts[i / (n * n)] + " " + parts[(i / n) % n];
+        bad = bad + keeps_the_rules(pair + " " + parts[i % n]);
+        i = i + 1;
+    };
+    return expect_none("sweep: every short script keeps the rules", bad);
+};
+
+fun long_scripts(): vec[str] = {
+    return {
+        "if a && ! b | c; then\n  x=$(d \"e $f\" 'g')\nelif [[ -f h || $i =~ (j|k) ]]; then l; else m & fi >n 2>&1\n",
+        "for i in 1 \"${a[@]:-b}\" $((1 + 2)); do\n  case $i in\n    (a|b*) c;;\n    *) d ;&\n  esac\ndone < <(e)\n",
+        "f() {\n  local x=(1 [2]=3) y+=z # note\n  cat <<-'E' | g\n\tbody $h\n\tE\n  return $?\n}\n",
+        "while read -r l; do echo \"é: $l\"; done <<<\"$(cat <<E\na $(b)\nE\n)\"\n",
+        "coproc N { (( i++ )); select w in a; do :; done; }; time -p a \\\n  b; echo `c \\`d\\`` $'e\\'f'\n",
+    };
+};
+
+// A script cut short keeps the rules, and one cut after a line wants more input rather than being wrong.
+pro cut_scripts(): int = {
+    var scripts: vec[str] = long_scripts();
+    var[mut] bad: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        bad = bad + cuts_of(scripts[i]);
+        i = i + 1;
+    };
+    return expect_none("sweep: a script cut anywhere keeps the rules", bad);
+};
+
+pro cuts_of(text: str): int = {
+    var src: libbash::source::Source = libbash::source::new_source(text);
+    var size: int = libbash::source::size([bor]src);
+    var[mut] bad: int = holds(text, parses(text));
+    var[mut] stop: int = 0;
+    while (stop <= size) {
+        if (libbash::source::is_boundary([bor]src.bytes, stop)) {
+            var head: str = libbash::source::slice([bor]src, 0, stop);
+            bad = bad + keeps_the_rules(head);
+            if (std::strn::ends_with(head, "\n")) { bad = bad + holds(head, state_of(head) != libbash::diag::INVALID); };
+        };
+        stop = stop + 1;
+    };
+    return bad;
+};
+
+pro sweep_suite(): int = {
+    return short_scripts() + cut_scripts();
+};

@@ -1,0 +1,111 @@
+// Commands that are a block. One walk serves them all: a word opens a header, a word ends the
+// header and opens a body, a word closes the body.
+
+pro open_body(f[mut, bor]: Fmt): non = {
+    indent(f);
+    put_break(f);
+    return;
+};
+
+pro compound(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var[mut] in_body: bol = false;
+    var[mut] arm_seen: bol = false;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (took_filler(f, t, c) or kind == tree::SEMI) {
+        } else if (kind == tree::IF or kind == tree::ELIF or kind == tree::WHILE or kind == tree::UNTIL
+            or kind == tree::FOR or kind == tree::SELECT or kind == tree::CASE) {
+            copy(f, t, c);
+            put_space(f);
+        } else if (kind == tree::IN) {
+            // In a `for` this is part of the header; in a `case` it opens the body.
+            spaced_copy(f, t, c);
+            if (t.elems[id].kind == tree::CASE_COMMAND) {
+                open_body(f);
+                in_body = true;
+            } else {
+                put_space(f);
+            };
+        } else if (kind == tree::THEN or kind == tree::DO) {
+            end_statement(f);
+            copy(f, t, c);
+            open_body(f);
+            in_body = true;
+        } else if (kind == tree::FI or kind == tree::DONE or kind == tree::ESAC) {
+            dedent(f);
+            put_break(f);
+            copy(f, t, c);
+            in_body = false;
+        } else if (kind == tree::ELSE) {
+            copy(f, t, c);
+            open_body(f);
+            in_body = true;
+        } else if (kind == tree::ELIF_CLAUSE or kind == tree::ELSE_CLAUSE) {
+            // A clause leaves the indentation one level in for its own body.
+            dedent(f);
+            put_break(f);
+            compound(f, t, c);
+        } else if (kind == tree::CASE_ITEM) {
+            if (arm_seen) { break_before(f, start_line(t, c)); };
+            arm_seen = true;
+            case_item(f, t, c);
+        } else if (kind == tree::GROUP) {
+            end_statement(f);
+            bracketed(f, t, c, tree::L_BRACE, tree::R_BRACE);
+        } else if (kind == tree::COMMAND_LIST) {
+            if (in_body) { command_list(f, t, c, LAYOUT_BLOCK); }
+            else { command_list(f, t, c, LAYOUT_INLINE); };
+        } else if (kind == tree::REDIRECT) {
+            redirect(f, t, c);
+        } else {
+            spaced_copy(f, t, c);
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+// One arm of a `case`, on one line or several as it was written.
+pro case_item(f[mut, bor]: Fmt, t[bor]: tree::Tree, id: int): non = {
+    var inline: bol = on_one_line(t, id);
+    var[mut] indented: bol = false;
+    var n: int = tree::child_count(t, id);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = tree::child(t, id, i);
+        var kind: int = t.elems[c].kind;
+        if (took_filler(f, t, c)) {
+        } else if (kind == tree::PIPE or kind == tree::L_PAREN or kind == tree::CASE_PATTERN) {
+            copy(f, t, c);
+        } else if (kind == tree::R_PAREN) {
+            copy(f, t, c);
+            if (inline) {
+                put_space(f);
+            } else {
+                open_body(f);
+                indented = true;
+            };
+        } else if (kind == tree::SEMI_SEMI or kind == tree::SEMI_AMP or kind == tree::SEMI_SEMI_AMP) {
+            if (inline and ends_negating(t, id)) { end_statement(f); };
+            if (inline or (f.awaiting and not is_breaking([bor]f))) { put_space(f); }
+            else { put_line(f); };
+            copy(f, t, c);
+            if (indented) {
+                dedent(f);
+                indented = false;
+            };
+        } else if (kind == tree::COMMAND_LIST) {
+            if (inline) { command_list(f, t, c, LAYOUT_INLINE); }
+            else { command_list(f, t, c, LAYOUT_BLOCK); };
+        } else {
+            spaced_copy(f, t, c);
+        };
+        i = i + 1;
+    };
+    // The last arm may leave its `;;` off.
+    if (indented) { dedent(f); };
+    return;
+};

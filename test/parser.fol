@@ -1,0 +1,409 @@
+// The parser: tree shapes, recovery, and the corners of bash's grammar.
+
+pro dump_of(text: str): str = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return libbash::tree::dump([bor]parsed.tree);
+};
+
+pro state_of(text: str): int = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return libbash::parse::completeness([bor]parsed);
+};
+
+// Whether hopeless input comes back as findings over an intact tree.
+pro survives(text: str): bol = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+    return .len(parsed.errors) > 0 and libbash::tree::reconstruct([bor]parsed.tree) == text;
+};
+
+pro trees_have_the_shape_of_the_script(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("echo hi", dump_of("echo hi"), "Script@0..7\n  CommandList@0..7\n    ListItem@0..7\n      SimpleCommand@0..7\n        Word@0..4\n          Text@0..4 \"echo\"\n        Whitespace@4..5 \" \"\n        Word@5..7\n          Text@5..7 \"hi\"\n");
+    bad = bad + same("x=1", dump_of("x=1"), "Script@0..3\n  CommandList@0..3\n    ListItem@0..3\n      SimpleCommand@0..3\n        Assignment@0..3\n          Text@0..1 \"x\"\n          Equal@1..2 \"=\"\n          Word@2..3\n            Text@2..3 \"1\"\n");
+    bad = bad + same("cmd 2>&1", dump_of("cmd 2>&1"), "Script@0..8\n  CommandList@0..8\n    ListItem@0..8\n      SimpleCommand@0..8\n        Word@0..3\n          Text@0..3 \"cmd\"\n        Whitespace@3..4 \" \"\n        Redirect@4..8\n          Text@4..5 \"2\"\n          GreatAmp@5..7 \">&\"\n          Word@7..8\n            Text@7..8 \"1\"\n");
+    bad = bad + same("a[$i]+=(b c)", dump_of("a[$i]+=(b c)"), "Script@0..12\n  CommandList@0..12\n    ListItem@0..12\n      SimpleCommand@0..12\n        Assignment@0..12\n          Text@0..1 \"a\"\n          Subscript@1..5\n            LBracket@1..2 \"[\"\n            DollarName@2..4 \"$i\"\n            RBracket@4..5 \"]\"\n          PlusEqual@5..7 \"+=\"\n          ArrayValue@7..12\n            LParen@7..8 \"(\"\n            Word@8..9\n              Text@8..9 \"b\"\n            Whitespace@9..10 \" \"\n            Word@10..11\n              Text@10..11 \"c\"\n            RParen@11..12 \")\"\n");
+    bad = bad + same("coproc N { cat; }", dump_of("coproc N { cat; }"), "Script@0..17\n  CommandList@0..17\n    ListItem@0..17\n      CoprocCommand@0..17\n        Coproc@0..6 \"coproc\"\n        Whitespace@6..7 \" \"\n        Word@7..8\n          Text@7..8 \"N\"\n        Whitespace@8..9 \" \"\n        Group@9..17\n          LBrace@9..10 \"{\"\n          Whitespace@10..11 \" \"\n          CommandList@11..15\n            ListItem@11..15\n              SimpleCommand@11..14\n                Word@11..14\n                  Text@11..14 \"cat\"\n              Semi@14..15 \";\"\n          Whitespace@15..16 \" \"\n          RBrace@16..17 \"}\"\n");
+    bad = bad + same("[[ ! a == b* && -f c ]]", dump_of("[[ ! a == b* && -f c ]]"), "Script@0..23\n  CommandList@0..23\n    ListItem@0..23\n      CondCommand@0..23\n        LBracketBracket@0..2 \"[[\"\n        Whitespace@2..3 \" \"\n        CondAnd@3..20\n          CondNot@3..12\n            Bang@3..4 \"!\"\n            Whitespace@4..5 \" \"\n            CondBinary@5..12\n              CondWord@5..6\n                Word@5..6\n                  Text@5..6 \"a\"\n              Whitespace@6..7 \" \"\n              Text@7..9 \"==\"\n              Whitespace@9..10 \" \"\n              CondWord@10..12\n                Text@10..12 \"b*\"\n          Whitespace@12..13 \" \"\n          AndAnd@13..15 \"&&\"\n          Whitespace@15..16 \" \"\n          CondUnary@16..20\n            Word@16..18\n              Text@16..18 \"-f\"\n            Whitespace@18..19 \" \"\n            Word@19..20\n              Text@19..20 \"c\"\n        Whitespace@20..21 \" \"\n        RBracketBracket@21..23 \"]]\"\n");
+    return expect_none("parser: trees have the shape of the script", bad);
+};
+
+pro reserved_words_need_command_position(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("if true; then echo x; fi", count_of("if true; then echo x; fi", libbash::tree::IF_COMMAND) == 1);
+    bad = bad + holds("echo if", count_of("echo if", libbash::tree::IF_COMMAND) == 0);
+    bad = bad + holds("iffy", count_of("iffy", libbash::tree::IF_COMMAND) == 0);
+    bad = bad + holds("a | b && c", count_of("a | b && c", libbash::tree::AND_OR_LIST) == 1);
+    bad = bad + holds("a | b && c", count_of("a | b && c", libbash::tree::PIPELINE) == 1);
+    bad = bad + holds("a", count_of("a", libbash::tree::PIPELINE) == 0);
+    bad = bad + holds("a", count_of("a", libbash::tree::AND_OR_LIST) == 0);
+    bad = bad + holds("echo pre\"$mid\"post", count_of("echo pre\"$mid\"post", libbash::tree::WORD) == 2);
+    bad = bad + holds("echo 2 >file", count_of("echo 2 >file", libbash::tree::WORD) == 3);
+    return expect_none("parser: reserved words need command position", bad);
+};
+
+pro assignments_are_told_from_words(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("x=", count_of("x=", libbash::tree::ASSIGNMENT) == 1);
+    bad = bad + holds("arr=(a b c)", count_of("arr=(a b c)", libbash::tree::ARRAY_VALUE) == 1);
+    bad = bad + holds("2=x", count_of("2=x", libbash::tree::ASSIGNMENT) == 0);
+    bad = bad + holds("declare -a w=(if then fi)", count_of("declare -a w=(if then fi)", libbash::tree::ARRAY_VALUE) == 1);
+    bad = bad + holds("declare -a w=(if then fi)", count_of("declare -a w=(if then fi)", libbash::tree::IF_COMMAND) == 0);
+    bad = bad + holds("local -a m=(do done)", parses("local -a m=(do done)"));
+    bad = bad + holds("a=(1 \\\n 2)\n", parses("a=(1 \\\n 2)\n"));
+    return expect_none("parser: assignments are told from words", bad);
+};
+
+pro every_compound_command_is_recognised(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("if a; then b; fi", count_of("if a; then b; fi", libbash::tree::IF_COMMAND) == 1);
+    bad = bad + holds("while a; do b; done", count_of("while a; do b; done", libbash::tree::WHILE_COMMAND) == 1);
+    bad = bad + holds("until a; do b; done", count_of("until a; do b; done", libbash::tree::UNTIL_COMMAND) == 1);
+    bad = bad + holds("for i in 1 2; do b; done", count_of("for i in 1 2; do b; done", libbash::tree::FOR_COMMAND) == 1);
+    bad = bad + holds("for ((i=0;i<3;i++)); do b; done", count_of("for ((i=0;i<3;i++)); do b; done", libbash::tree::ARITH_FOR_COMMAND) == 1);
+    bad = bad + holds("select x in a b; do c; done", count_of("select x in a b; do c; done", libbash::tree::SELECT_COMMAND) == 1);
+    bad = bad + holds("case $x in a) b;; esac", count_of("case $x in a) b;; esac", libbash::tree::CASE_COMMAND) == 1);
+    bad = bad + holds("(a; b)", count_of("(a; b)", libbash::tree::SUBSHELL) == 1);
+    bad = bad + holds("{ a; b; }", count_of("{ a; b; }", libbash::tree::GROUP) == 1);
+    bad = bad + holds("((x + 1))", count_of("((x + 1))", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("[[ -f x ]]", count_of("[[ -f x ]]", libbash::tree::COND_COMMAND) == 1);
+    bad = bad + holds("f() { a; }", count_of("f() { a; }", libbash::tree::FUNCTION_DEF) == 1);
+    bad = bad + holds("function f { a; }", count_of("function f { a; }", libbash::tree::FUNCTION_DEF) == 1);
+    bad = bad + holds("coproc cat", count_of("coproc cat", libbash::tree::COPROC_COMMAND) == 1);
+    bad = bad + holds("if a; then b; fi", parses("if a; then b; fi"));
+    bad = bad + holds("while a; do b; done", parses("while a; do b; done"));
+    bad = bad + holds("until a; do b; done", parses("until a; do b; done"));
+    bad = bad + holds("for i in 1 2; do b; done", parses("for i in 1 2; do b; done"));
+    bad = bad + holds("for ((i=0;i<3;i++)); do b; done", parses("for ((i=0;i<3;i++)); do b; done"));
+    bad = bad + holds("select x in a b; do c; done", parses("select x in a b; do c; done"));
+    bad = bad + holds("case $x in a) b;; esac", parses("case $x in a) b;; esac"));
+    bad = bad + holds("(a; b)", parses("(a; b)"));
+    bad = bad + holds("{ a; b; }", parses("{ a; b; }"));
+    bad = bad + holds("((x + 1))", parses("((x + 1))"));
+    bad = bad + holds("[[ -f x ]]", parses("[[ -f x ]]"));
+    bad = bad + holds("f() { a; }", parses("f() { a; }"));
+    bad = bad + holds("function f { a; }", parses("function f { a; }"));
+    bad = bad + holds("coproc cat", parses("coproc cat"));
+    return expect_none("parser: every compound command is recognised", bad);
+};
+
+pro what_is_wrong_is_said_once(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("if true; then echo x", messages("if true; then echo x"), "this `if` was never closed");
+    bad = bad + same("echo $(ls", messages("echo $(ls"), "this `$(` was never closed");
+    bad = bad + same("echo ${x", messages("echo ${x"), "this `${` was never closed");
+    bad = bad + same("echo $(if)", messages("echo $(if)"), "this `if` was never closed");
+    bad = bad + same("while a", messages("while a"), "this `while` was never closed");
+    bad = bad + same("for i in a", messages("for i in a"), "this `for` was never closed");
+    bad = bad + same("case $x", messages("case $x"), "this `case` was never closed");
+    bad = bad + same("echo \"abc", messages("echo \"abc"), "this `\"` was never closed");
+    bad = bad + same("echo 'abc", messages("echo 'abc"), "this `'` was never closed");
+    bad = bad + same("echo $((1+2", messages("echo $((1+2"), "this `$((` was never closed");
+    bad = bad + same("((1+2", messages("((1+2"), "this `((` was never closed");
+    bad = bad + same("echo a\ndone\necho b\necho c\n", messages("echo a\ndone\necho b\necho c\n"), "this is not something a command can start with");
+    bad = bad + same("#!/bin/sh\nif [ -f x ]; then\n  echo found\n\nfor f in *; do\n  echo \"$f\"\n\necho 'unterminated\n\necho done\n", messages("#!/bin/sh\nif [ -f x ]; then\n  echo found\n\nfor f in *; do\n  echo \"$f\"\n\necho 'unterminated\n\necho done\n"), "this `if` was never closed|this `for` was never closed|this `'` was never closed");
+    bad = bad + same("cat <<EOF\nbody\n", messages("cat <<EOF\nbody\n"), "this here-document was delimited by the end of the input");
+    bad = bad + same("coproc", messages("coproc"), "`coproc` needs a command to run");
+    bad = bad + same("echo >", messages("echo >"), "this redirection does not say what to redirect to");
+    bad = bad + holds("if a; then b\necho after\nwhile c; do d\n", count_of("if a; then b\necho after\nwhile c; do d\n", libbash::tree::WHILE_COMMAND) == 1);
+    return expect_none("parser: what is wrong is said once", bad);
+};
+
+pro a_prompt_can_tell_unfinished_from_wrong(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("", state_of("") == libbash::diag::COMPLETE);
+    bad = bad + holds("echo hi", state_of("echo hi") == libbash::diag::COMPLETE);
+    bad = bad + holds("if a; then b; fi", state_of("if a; then b; fi") == libbash::diag::COMPLETE);
+    bad = bad + holds("cat <<EOF\nbody\nEOF\n", state_of("cat <<EOF\nbody\nEOF\n") == libbash::diag::COMPLETE);
+    bad = bad + holds("if a; then b", state_of("if a; then b") == libbash::diag::UNFINISHED);
+    bad = bad + holds("while a; do b", state_of("while a; do b") == libbash::diag::UNFINISHED);
+    bad = bad + holds("echo \"abc", state_of("echo \"abc") == libbash::diag::UNFINISHED);
+    bad = bad + holds("echo 'abc", state_of("echo 'abc") == libbash::diag::UNFINISHED);
+    bad = bad + holds("echo $(ls", state_of("echo $(ls") == libbash::diag::UNFINISHED);
+    bad = bad + holds("echo ${x", state_of("echo ${x") == libbash::diag::UNFINISHED);
+    bad = bad + holds("echo `ls", state_of("echo `ls") == libbash::diag::UNFINISHED);
+    bad = bad + holds("cat <<EOF\nbody\n", state_of("cat <<EOF\nbody\n") == libbash::diag::UNFINISHED);
+    bad = bad + holds("a &&", state_of("a &&") == libbash::diag::UNFINISHED);
+    bad = bad + holds("a |", state_of("a |") == libbash::diag::UNFINISHED);
+    bad = bad + holds("(a; b", state_of("(a; b") == libbash::diag::UNFINISHED);
+    bad = bad + holds("a=(1 \\\n", state_of("a=(1 \\\n") == libbash::diag::UNFINISHED);
+    bad = bad + holds("a=(1\n", state_of("a=(1\n") == libbash::diag::UNFINISHED);
+    bad = bad + holds("declare -A m=([x]=1 \\\n", state_of("declare -A m=([x]=1 \\\n") == libbash::diag::UNFINISHED);
+    bad = bad + holds("done", state_of("done") == libbash::diag::INVALID);
+    bad = bad + holds("echo )", state_of("echo )") == libbash::diag::INVALID);
+    bad = bad + holds("fi", state_of("fi") == libbash::diag::INVALID);
+    bad = bad + holds("echo one\ndone\n", state_of("echo one\ndone\n") == libbash::diag::INVALID);
+    return expect_none("parser: a prompt can tell unfinished from wrong", bad);
+};
+
+pro an_error_points_at_its_opener(): int = {
+    var parsed: libbash::parse::Parsed = libbash::parse::parse("echo; if true; then echo x");
+    var wanted: str = joined(libbash::diag::expected_text([bor]parsed.errors[0]));
+    var ok: bol = wanted == "fi" and parsed.errors[0].opener.start == 6 and parsed.errors[0].unfinished;
+    return expect_true("parser: an error points at its opener", ok);
+};
+
+pro substitutions_hold_shell(): int = {
+    var scripts: vec[str] = {
+        "echo \"$(ls)\"",
+        "echo \"${x:-$(y)}\"",
+        "if [ -n \"$(x)\" ]; then :; fi",
+        "echo `ls`",
+        "echo \"`ls`\"",
+        "echo `echo a | wc`",
+        "echo $(echo $((1 + 2)))",
+        "diff <(a) <(b)",
+        "tee >(cat) < in",
+        "x=\"$(case a in a) echo hi;; esac)\"",
+        "x=\"$(case a in a) case b in b) echo;; esac;; c) echo two;; esac)\"",
+        "x=\"$(f() { case a in a) :;; esac; }; f)\"",
+        "x=\"$(for i in 1 2; do case $i in 1) echo one;; esac; done)\"",
+        "x=\"$(if true; then case a in a) echo;; esac; fi)\"",
+        "x=\"$(echo case)\"",
+        "x=\"$(echo mycase)\"",
+        "x=\"$(echo esac)\"",
+        "x=\"$(echo \"a)b\")\"",
+        "x=$( [[ a =~ (a| b) ]] && echo y ); echo $x",
+        "x=$(# comment with ) inside\necho hi); echo \"$x\"",
+        "cat <(# a ) note\necho a)",
+    };
+    return all_parse("parser: substitutions hold shell wherever they appear", scripts);
+};
+
+pro extglob_groups_parse(): int = {
+    var scripts: vec[str] = {
+        "echo @(a|b) x*(c)y",
+        "case x in @(a|b)) echo y;; !(c)) ;; esac",
+        "[[ x == +(a|b) ]]",
+        "[[ ab =~ ^a*(b|c)$ ]]",
+        "v=${x##+(a)}",
+        "(( x=2*(1) )); for ((i=0; i<2*(2); i++)); do :; done",
+        "!(echo hi)",
+        "ls !(*.txt) \"$(echo @(a|b))\"",
+    };
+    return all_parse("parser: extglob groups parse where bash reads them", scripts);
+};
+
+pro trailing_trivia_reaches_the_tree(): int = {
+    var scripts: vec[str] = {
+        "echo hi # a trailing comment",
+        "echo hi\n# a comment on its own\n",
+        "cat <<EOF\nbody\nEOF\n",
+        "cat <<EOF\nbody\nEOF",
+        "echo hi   ",
+        "echo hi\n\n\n",
+        "cat <<EOF\nbody\nEOF\necho after\n",
+        "((1)) # done",
+    };
+    return all_parse("parser: trailing trivia reaches the tree", scripts);
+};
+
+pro dollars_before_quotes(): int = {
+    var scripts: vec[str] = {
+        "echo \"cost: 5$\"",
+        "echo \"a$\" \"b$\"",
+        "echo $\"translate me\"",
+        "echo \"x$HOME\"",
+    };
+    return all_parse("parser: a dollar before a closing quote is a dollar", scripts);
+};
+
+pro redirections_belong_to_their_compound(): int = {
+    var[mut] bad: int = 0;
+    var scripts: vec[str] = {
+        "{ echo a; } 2>&1",
+        "( echo a ) > log",
+        "if a; then b; fi > log",
+        "while a; do b; done < in",
+        "for i in a; do b; done >> log",
+        "case x in a) b;; esac 2> err",
+        "[[ -f x ]] > log",
+        "(( 1 + 1 )) > log",
+    };
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        var text: str = scripts[i];
+        var parsed: libbash::parse::Parsed = libbash::parse::parse(text);
+        var items: vec[int] = libbash::ast::script_items([bor]parsed.tree);
+        var command: int = libbash::ast::command_of([bor]parsed.tree, items[0]);
+        var found: vec[int] = libbash::ast::redirects([bor]parsed.tree, command);
+        bad = bad + holds(text, parses(text) and .len(items) == 1 and .len(found) == 1);
+        i = i + 1;
+    };
+    return expect_none("parser: redirections belong to their compound command", bad);
+};
+
+pro every_unary_test_is_known(): int = {
+    var[mut] bad: int = 0;
+    var letters: str = "abcdefghkprstuwxznovRGLNOS";
+    var[mut] i: int = 0;
+    while (i < .len(letters)) {
+        var text: str = "[[ -" + .str_sub(letters, i, 1) + " /tmp ]] && echo yes";
+        bad = bad + holds(text, parses(text));
+        i = i + 1;
+    };
+    bad = bad + holds("-Q", not is_clean("[[ -Q /tmp ]]"));
+    return expect_none("parser: every unary file test is known", bad);
+};
+
+pro doubled_parentheses_are_read_by_what_closes_them(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("echo $((cd /) ; pwd)", count_of("echo $((cd /) ; pwd)", libbash::tree::COMMAND_SUBSTITUTION) == 1);
+    bad = bad + holds("echo $((1+2))", count_of("echo $((1+2))", libbash::tree::ARITHMETIC_EXPANSION) == 1);
+    bad = bad + holds("echo $(( (1+2) * 3 ))", count_of("echo $(( (1+2) * 3 ))", libbash::tree::ARITHMETIC_EXPANSION) == 1);
+    bad = bad + holds("echo $(((1+2)))", count_of("echo $(((1+2)))", libbash::tree::ARITHMETIC_EXPANSION) == 1);
+    bad = bad + holds("echo $(( a > b ? 1 : 0 ))", count_of("echo $(( a > b ? 1 : 0 ))", libbash::tree::ARITHMETIC_EXPANSION) == 1);
+    bad = bad + holds("((echo a\necho b) | cat)", count_of("((echo a\necho b) | cat)", libbash::tree::SUBSHELL) == 2);
+    bad = bad + holds("(( 1 + 2 ))", count_of("(( 1 + 2 ))", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("((i++))", count_of("((i++))", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("(( (1+2) * 3 ))", count_of("(( (1+2) * 3 ))", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("(((1/0)); echo x)", count_of("(((1/0)); echo x)", libbash::tree::SUBSHELL) == 1);
+    bad = bad + holds("(((1/0)); echo x)", count_of("(((1/0)); echo x)", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("(((x = 1)) && echo y)", count_of("(((x = 1)) && echo y)", libbash::tree::SUBSHELL) == 1);
+    bad = bad + holds("(((x = 1)) && echo y)", count_of("(((x = 1)) && echo y)", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("( ((1)); echo x)", count_of("( ((1)); echo x)", libbash::tree::SUBSHELL) == 1);
+    bad = bad + holds("( ((1)); echo x)", count_of("( ((1)); echo x)", libbash::tree::ARITH_COMMAND) == 1);
+    bad = bad + holds("(((1)) )", count_of("(((1)) )", libbash::tree::SUBSHELL) == 1);
+    bad = bad + holds("(((1)) )", count_of("(((1)) )", libbash::tree::ARITH_COMMAND) == 1);
+    return expect_none("parser: doubled parentheses are read by what closes them", bad);
+};
+
+pro a_test_can_span_lines(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("[[ a = a\n && -n x ]]", parses("[[ a = a\n && -n x ]]"));
+    bad = bad + holds("[[\n a = a ]]", parses("[[\n a = a ]]"));
+    bad = bad + holds("[[ -n x\n]]", parses("[[ -n x\n]]"));
+    bad = bad + holds("[[ a = b ||\n a = a ]]", parses("[[ a = b ||\n a = a ]]"));
+    bad = bad + holds("[[ a = a\n || b = c\n ]]", parses("[[ a = a\n || b = c\n ]]"));
+    bad = bad + holds("[[ ( a = a\n ) ]]", parses("[[ ( a = a\n ) ]]"));
+    bad = bad + holds("[[ !\n a = b ]]", parses("[[ !\n a = b ]]"));
+    bad = bad + holds("[[ $x =~ a\n]]", parses("[[ $x =~ a\n]]"));
+    bad = bad + holds("[[ a\n]]", not is_clean("[[ a\n]]"));
+    bad = bad + holds("[[ x\n== x ]]", not is_clean("[[ x\n== x ]]"));
+    return expect_none("parser: a test can span lines where bash skips newlines", bad);
+};
+
+pro a_regex_group_keeps_its_spaces(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("[[ \"a=b c\" =~ a=([^ ]*) ]]", texts("[[ \"a=b c\" =~ a=([^ ]*) ]]", libbash::tree::COND_WORD), "\"a=b c\"|a=([^ ]*)");
+    bad = bad + same("[[ $s =~ (^| )$c( |$) ]]", texts("[[ $s =~ (^| )$c( |$) ]]", libbash::tree::COND_WORD), "$s|(^| )$c( |$)");
+    bad = bad + same("[[ x =~ (a[ ]b) ]]", texts("[[ x =~ (a[ ]b) ]]", libbash::tree::COND_WORD), "x|(a[ ]b)");
+    bad = bad + same("[[ x =~ a(;)b ]]", texts("[[ x =~ a(;)b ]]", libbash::tree::COND_WORD), "x|a(;)b");
+    bad = bad + same("[[ x =~ (a&b) ]]", texts("[[ x =~ (a&b) ]]", libbash::tree::COND_WORD), "x|(a&b)");
+    bad = bad + same("[[ x =~ a(\n)b ]]", texts("[[ x =~ a(\n)b ]]", libbash::tree::COND_WORD), "x|a(\n)b");
+    bad = bad + same("[[ x =~ (#) ]]", texts("[[ x =~ (#) ]]", libbash::tree::COND_WORD), "x|(#)");
+    bad = bad + same("[[ ab =~ a(b)# ]]", texts("[[ ab =~ a(b)# ]]", libbash::tree::COND_WORD), "ab|a(b)#");
+    bad = bad + same("[[ ab =~ a|b ]]", texts("[[ ab =~ a|b ]]", libbash::tree::COND_WORD), "ab|a|b");
+    bad = bad + holds("[[ \"a b\" =~ a[ ]b ]]", not is_clean("[[ \"a b\" =~ a[ ]b ]]"));
+    bad = bad + holds("[[ a =~ a&b ]]", not is_clean("[[ a =~ a&b ]]"));
+    bad = bad + holds("[[ a =~ a>b ]]", not is_clean("[[ a =~ a>b ]]"));
+    bad = bad + holds("until [[ a =~ (a| b) ]]; do :; done", parses("until [[ a =~ (a| b) ]]; do :; done"));
+    bad = bad + holds("[[ a =~ ^(a)$ && b =~ (b| c) ]]", parses("[[ a =~ ^(a)$ && b =~ (b| c) ]]"));
+    return expect_none("parser: a regex group keeps its spaces", bad);
+};
+
+pro a_group_closes_on_its_own_parenthesis(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("[[ x && (a == a) ]]", count_of("[[ x && (a == a) ]]", libbash::tree::COND_GROUP) == 1);
+    bad = bad + holds("[[ (abc =~ b) ]]", count_of("[[ (abc =~ b) ]]", libbash::tree::COND_GROUP) == 1);
+    bad = bad + holds("[[ (a == a) && (b == b) ]]", count_of("[[ (a == a) && (b == b) ]]", libbash::tree::COND_GROUP) == 2);
+    bad = bad + holds("[[ ! (x == y) ]]", count_of("[[ ! (x == y) ]]", libbash::tree::COND_GROUP) == 1);
+    bad = bad + holds("[[ !(a == a) ]]", count_of("[[ !(a == a) ]]", libbash::tree::COND_GROUP) == 1);
+    bad = bad + holds("[[ ab == !(x) ]]", count_of("[[ ab == !(x) ]]", libbash::tree::COND_GROUP) == 0);
+    return expect_none("parser: a test group closes on its own parenthesis", bad);
+};
+
+pro a_hash_after_a_parenthesis_is_part_of_the_word(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("echo $((1))#x", texts("echo $((1))#x", libbash::tree::WORD), "echo|$((1))#x");
+    bad = bad + same("x=$(echo 1)#frag", texts("x=$(echo 1)#frag", libbash::tree::ASSIGNMENT), "x=$(echo 1)#frag");
+    bad = bad + same("cat <(echo a)#b", texts("cat <(echo a)#b", libbash::tree::PROCESS_SUBSTITUTION), "<(echo a)");
+    return expect_none("parser: a hash after a parenthesis is part of the word", bad);
+};
+
+pro a_heredoc_delimiter_loses_its_quoting(): int = {
+    var scripts: vec[str] = {
+        "cat <<$'EOF'\nbody\nEOF\n",
+        "cat <<'E\"OF'\nbody\nE\"OF\n",
+        "cat <<\"E\\\"F\"\nbody\nE\"F\n",
+        "cat <<$\"EOF\"\nbody\nEOF\n",
+        "x=$(cat <<EOF\nDon't\nEOF\n)",
+        "x=$(cat <<EOF\na \"b\nEOF\n)",
+        "x=$(cat <<'EOF'\na `b\nEOF\n)",
+        "x=\"$(cat <<EOF\nDon't ) \"\nEOF\n)\"",
+    };
+    return all_parse("parser: a heredoc delimiter loses only its quoting", scripts);
+};
+
+pro a_loop_body_can_be_a_brace_group(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("for i in 1 2; { echo $i; }", parses("for i in 1 2; { echo $i; }"));
+    bad = bad + holds("for x\n{ echo $x; }", parses("for x\n{ echo $x; }"));
+    bad = bad + holds("for x in a b\n{ echo $x; }", parses("for x in a b\n{ echo $x; }"));
+    bad = bad + holds("for x in; { echo none; }", parses("for x in; { echo none; }"));
+    bad = bad + holds("for ((i=0;i<2;i++)); { echo $i; }", parses("for ((i=0;i<2;i++)); { echo $i; }"));
+    bad = bad + holds("for ((i=0;i<2;i++))\n{ echo $i; }", parses("for ((i=0;i<2;i++))\n{ echo $i; }"));
+    bad = bad + holds("for ((i=0;i<2;i++)) { echo $i; }", parses("for ((i=0;i<2;i++)) { echo $i; }"));
+    bad = bad + holds("for x in a; { echo $x; } > out", parses("for x in a; { echo $x; } > out"));
+    bad = bad + holds("select x in a; { echo $x; }", parses("select x in a; { echo $x; }"));
+    bad = bad + holds("for x\nin a b; do echo $x; done", parses("for x\nin a b; do echo $x; done"));
+    bad = bad + holds("for x { echo $x; }", not is_clean("for x { echo $x; }"));
+    return expect_none("parser: a loop body can be a brace group", bad);
+};
+
+pro a_subscript_with_an_expansion_still_assigns(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("a[$i]=Y", texts("a[$i]=Y", libbash::tree::SUBSCRIPT), "[$i]");
+    bad = bad + same("a[$((1))]=", texts("a[$((1))]=", libbash::tree::SUBSCRIPT), "[$((1))]");
+    bad = bad + same("a[\"$k\"]=w", texts("a[\"$k\"]=w", libbash::tree::SUBSCRIPT), "[\"$k\"]");
+    bad = bad + same("a[$i]+=x", texts("a[$i]+=x", libbash::tree::SUBSCRIPT), "[$i]");
+    bad = bad + same("a[$i+1]=q", texts("a[$i+1]=q", libbash::tree::SUBSCRIPT), "[$i+1]");
+    bad = bad + same("a[ $i ]=s", texts("a[ $i ]=s", libbash::tree::SUBSCRIPT), "[ $i ]");
+    bad = bad + same("a[$(echo 3)]=t", texts("a[$(echo 3)]=t", libbash::tree::SUBSCRIPT), "[$(echo 3)]");
+    bad = bad + same("a[i<2]=x", texts("a[i<2]=x", libbash::tree::SUBSCRIPT), "[i<2]");
+    bad = bad + same("x=1 a[ $i ]=s", texts("x=1 a[ $i ]=s", libbash::tree::SUBSCRIPT), "[ $i ]");
+    bad = bad + same("x=$(echo 1) a[$j]=s", texts("x=$(echo 1) a[$j]=s", libbash::tree::SUBSCRIPT), "[$j]");
+    bad = bad + same("b[3]=z", texts("b[3]=z", libbash::tree::SUBSCRIPT), "[3]");
+    bad = bad + same("declare a[ $i ]=x", texts("declare a[ $i ]=x", libbash::tree::WORD), "declare|a[|$i|]=x");
+    bad = bad + same("echo a[ 1 ]=x", texts("echo a[ 1 ]=x", libbash::tree::WORD), "echo|a[|1|]=x");
+    return expect_none("parser: a subscript with an expansion still assigns", bad);
+};
+
+pro nesting_has_a_limit(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + holds("$(", survives(std::strn::repeat("$(", 3000)));
+    bad = bad + holds("${a:-", survives(std::strn::repeat("${a:-", 3000)));
+    bad = bad + holds("(", survives(std::strn::repeat("(", 3000)));
+    bad = bad + holds("[[ ( ", survives(std::strn::repeat("[[ ( ", 3000)));
+    bad = bad + holds("if ", survives(std::strn::repeat("if ", 3000)));
+    bad = bad + holds("f() ", survives(std::strn::repeat("f() ", 3000)));
+    bad = bad + holds("`", survives(std::strn::repeat("`", 3001)));
+    bad = bad + holds("\"$(", survives(std::strn::repeat("\"$(", 3000)));
+    return expect_none("parser: nesting has a limit", bad);
+};
+
+pro parser_suite(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + trees_have_the_shape_of_the_script();
+    bad = bad + reserved_words_need_command_position();
+    bad = bad + assignments_are_told_from_words();
+    bad = bad + every_compound_command_is_recognised();
+    bad = bad + what_is_wrong_is_said_once();
+    bad = bad + a_prompt_can_tell_unfinished_from_wrong();
+    bad = bad + an_error_points_at_its_opener();
+    bad = bad + substitutions_hold_shell();
+    bad = bad + extglob_groups_parse();
+    bad = bad + trailing_trivia_reaches_the_tree();
+    bad = bad + dollars_before_quotes();
+    bad = bad + redirections_belong_to_their_compound();
+    bad = bad + every_unary_test_is_known();
+    bad = bad + doubled_parentheses_are_read_by_what_closes_them();
+    bad = bad + a_test_can_span_lines();
+    bad = bad + a_regex_group_keeps_its_spaces();
+    bad = bad + a_group_closes_on_its_own_parenthesis();
+    bad = bad + a_hash_after_a_parenthesis_is_part_of_the_word();
+    bad = bad + a_heredoc_delimiter_loses_its_quoting();
+    bad = bad + a_loop_body_can_be_a_brace_group();
+    bad = bad + a_subscript_with_an_expansion_still_assigns();
+    bad = bad + nesting_has_a_limit();
+    return bad;
+};

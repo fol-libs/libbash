@@ -1,0 +1,29 @@
+// `coproc [NAME] command`: a name is taken only before a compound command.
+
+pro coproc_command(p[mut, bor]: Parser): non = {
+    start(p, tree::COPROC_COMMAND);
+    bump_as(p, tree::COPROC);
+    if (at_coproc_name([bor]p)) { word(p); };
+    if (at_word([bor]p) or at_redirect([bor]p) or sees([bor]p, tree::L_PAREN)) { command(p); }
+    else { complain(p, "`coproc` needs a command to run"); };
+    finish(p);
+    return;
+};
+
+fun at_coproc_name(p[bor]: Parser): bol = {
+    var name: int = significant(p, 0);
+    if (kind_from(p, name) != tree::TEXT or opens_compound(p, name)) { return false; };
+    var[mut] next: int = name + 1;
+    if (next < p.count and tree::is_word_piece(p.tokens[next].kind)) { return false; };
+    while (kind_from(p, next) == tree::WHITESPACE) { next = next + 1; };
+    return next < p.count and opens_compound(p, next);
+};
+
+fun opens_compound(p[bor]: Parser, index: int): bol = {
+    if (p.tokens[index].kind == tree::L_PAREN) { return true; };
+    var kind: int = p.words[index];
+    if (word_goes_on(p, index)) { return false; };
+    return kind == tree::L_BRACE or kind == tree::L_BRACKET_BRACKET or kind == tree::IF
+    or kind == tree::WHILE or kind == tree::UNTIL or kind == tree::FOR
+    or kind == tree::CASE or kind == tree::SELECT;
+};

@@ -1,0 +1,71 @@
+// Redirections, and the file descriptor that can be glued to the front of one.
+
+fun is_ascii_name(bytes[bor]: vec[u8], start: int, stop: int): bol = {
+    if (start >= stop or source::is_digit(source::byte_at(bytes, start))) { return false; };
+    var[mut] i: int = start;
+    while (i < stop) {
+        var c: int = .widen(bytes[i]);
+        if (not (source::is_ascii_alpha(c) or source::is_digit(c) or c == 95)) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+// Whether the bytes are `{name}` or `{name[subscript]}`.
+fun is_fd_variable(bytes[bor]: vec[u8], start: int, stop: int): bol = {
+    if (stop - start < 3 or bytes[start] != 123 or bytes[stop - 1] != 125) { return false; };
+    var[mut] name_stop: int = start + 1;
+    while (name_stop < stop - 1 and bytes[name_stop] != 91) { name_stop = name_stop + 1; };
+    if (name_stop < stop - 1 and bytes[stop - 2] != 93) { return false; };
+    return is_ascii_name(bytes, start + 1, name_stop);
+};
+
+fun all_digits(bytes[bor]: vec[u8], start: int, stop: int): bol = {
+    var[mut] i: int = start;
+    while (i < stop) {
+        if (not source::is_digit(source::byte_at(bytes, i))) { return false; };
+        i = i + 1;
+    };
+    return stop > start;
+};
+
+// How many tokens name the descriptor touching a redirection operator: digits or `{name}`.
+fun fd_prefix(p[bor]: Parser): int = {
+    var first: int = significant(p, 0);
+    if (kind_from(p, first) != tree::TEXT) { return 0; };
+    var begin: int = p.starts[first];
+    var braced: bol = p.builder.source.bytes[begin] == 123;
+    var[mut] i: int = first + 1;
+    while (braced and kind_from(p, i) == tree::TEXT) { i = i + 1; };
+    if (not tree::is_redirect_operator(kind_from(p, i))) { return 0; };
+    var stop: int = p.starts[i];
+    if (all_digits([bor]p.builder.source.bytes, begin, stop)
+        or is_fd_variable([bor]p.builder.source.bytes, begin, stop)) {
+        return i - first;
+    };
+    return 0;
+};
+
+fun at_redirect(p[bor]: Parser): bol = {
+    return tree::is_redirect_operator(peek(p)) or fd_prefix(p) > 0;
+};
+
+// Redirections written after a compound command belong inside its node.
+pro trailing_redirects(p[mut, bor]: Parser): non = {
+    while (at_redirect([bor]p)) { redirect(p); };
+    return;
+};
+
+pro redirect(p[mut, bor]: Parser): non = {
+    start(p, tree::REDIRECT);
+    var[mut] i: int = fd_prefix([bor]p);
+    while (i > 0) {
+        bump(p);
+        i = i - 1;
+    };
+    bump(p);
+    if (at_word([bor]p)) { word(p); }
+    else { complain(p, "this redirection does not say what to redirect to"); };
+    finish(p);
+    return;
+};

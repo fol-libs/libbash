@@ -1,0 +1,279 @@
+// Command line: parse, check, fmt and tokens over files or standard input.
+
+use std: pkg = {"std"};
+
+con[exp] VERSION: str = "0.1.0";
+
+con EXIT_FINDINGS: int = 1;
+con EXIT_USAGE: int = 2;
+
+fun[exp] version_text(): str = {
+    return "libbash " + VERSION;
+};
+
+fun[exp] help_text(): str = {
+    return "usage: libbash parse [FILE]\n"
+    + "       libbash check [FILE...]\n"
+    + "       libbash fmt [FILE...] [--write | --check] [--indent N | --tabs]\n"
+    + "       libbash tokens [FILE]\n\n"
+    + "`parse` prints the syntax tree of a shell script, then what could not be parsed.\n"
+    + "`check` prints only what could not be parsed, one finding per line.\n"
+    + "`fmt` prints the script formatted. A script that does not parse is refused.\n"
+    + "`tokens` prints the tokens the lexer reads.\n\n"
+    + "With no FILE, or with -, the script is read from standard input.\n\n"
+    + "options:\n"
+    + "  --write        rewrite each FILE in place instead of printing it\n"
+    + "  --check        list files that are not formatted, and exit 1 if there are any\n"
+    + "  --indent N     indent with N spaces (default 4)\n"
+    + "  --tabs         indent with tabs\n"
+    + "  -h, --help     print this help\n"
+    + "  -V, --version  print the version";
+};
+
+pro usage_error(message: str): int = {
+    std::io::write_err("libbash: " + message + "\n\n" + help_text() + "\n");
+    return EXIT_USAGE;
+};
+
+// Why a file that read as empty cannot be opened, or "" when it is just empty.
+pro unreadable(path: str): str = {
+    if (not .file_exists(path)) { return "no such file"; };
+    if (not .is_file(path)) { return ""; };
+    var handle: int = std::fs::open_read(path);
+    if (handle < 0) { return "cannot be read"; };
+    std::fs::close(handle);
+    return "";
+};
+
+pro read_script(path: str): vec[u8] / str = {
+    var[mut] from: str = path;
+    if (path == "-") { from = "/dev/stdin"; };
+    if (.is_dir(from)) { report path + ": is a directory"; };
+    var bytes: vec[u8] = .read_bytes(from);
+    if (.len(bytes) == 0 and path != "-") {
+        var reason: str = unreadable(path);
+        if (.len(reason) > 0) { report path + ": " + reason; };
+    };
+    if (not .bytes_valid_utf8(bytes)) { report path + ": is not valid UTF-8"; };
+    return bytes;
+};
+
+typ Loaded: rec = {
+    ok: bol,
+    bytes: vec[u8],
+};
+
+// Read a script, printing the reason when it cannot be.
+pro load(path: str): Loaded = {
+    var[mut] ok: bol = true;
+    var none: vec[u8] = {};
+    var bytes: vec[u8] = read_script(path) || on(e) {
+        std::io::write_err("libbash: " + e + "\n");
+        ok = false;
+        none
+    };
+    return { ok = ok, bytes = bytes };
+};
+
+// One finding as `line:column: message`, with what was expected when the parser knows.
+fun finding_text(src[bor]: source::Source, found[bor]: diag::Diag): str = {
+    var place: source::Place = source::line_col(src, found.span.start);
+    var[mut] line: str = .int_to_str(place.line) + ":" + .int_to_str(place.column) + ": ";
+    if (found.severity == diag::SEVERITY_WARNING) { line = line + "warning: "; };
+    line = line + found.message;
+    var wanted: vec[str] = diag::expected_text(found);
+    if (.len(wanted) > 0) { line = line + " (expected `" + std::strn::join(wanted, "`, `") + "`)"; };
+    return line;
+};
+
+pro run_parse(path: str): int = {
+    var loaded: Loaded = load(path);
+    if (not loaded.ok) { return EXIT_USAGE; };
+    var parsed: parse::Parsed = parse::parse_bytes(loaded.bytes);
+    std::io::write(tree::dump([bor]parsed.tree));
+    var n: int = .len(parsed.errors);
+    if (n == 0) {
+        std::io::write("\nno errors\n");
+        return 0;
+    };
+    std::io::write("\n" + .int_to_str(n) + " error(s):\n");
+    var[mut] i: int = 0;
+    while (i < n) {
+        std::io::write("  " + finding_text([bor]parsed.tree.source, [bor]parsed.errors[i]) + "\n");
+        var opened: int = parsed.errors[i].opener.start;
+        if (opened >= 0 and opened != parsed.errors[i].span.start) {
+            var place: source::Place = source::line_col([bor]parsed.tree.source, opened);
+            std::io::write("      opened at " + .int_to_str(place.line) + ":" + .int_to_str(place.column) + "\n");
+        };
+        i = i + 1;
+    };
+    return EXIT_FINDINGS;
+};
+
+// Print each finding as `path:line:column: message`, on standard error when asked.
+pro print_findings(path: str, parsed[bor]: parse::Parsed, to_stderr: bol): non = {
+    var n: int = .len(parsed.errors);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var line: str = path + ":" + finding_text([bor]parsed.tree.source, [bor]parsed.errors[i]) + "\n";
+        if (to_stderr) { std::io::write_err(line); }
+        else { std::io::write(line); };
+        i = i + 1;
+    };
+    return;
+};
+
+pro check_one(path: str): int = {
+    var loaded: Loaded = load(path);
+    if (not loaded.ok) { return EXIT_USAGE; };
+    var parsed: parse::Parsed = parse::parse_bytes(loaded.bytes);
+    print_findings(path, [bor]parsed, false);
+    if (parse::is_clean([bor]parsed)) { return 0; };
+    return EXIT_FINDINGS;
+};
+
+pro run_check(paths[bor]: vec[str]): int = {
+    var[mut] status: int = 0;
+    var n: int = .len(paths);
+    var[mut] i: int = 0;
+    while (i < n) {
+        status = .max(status, check_one(paths[i]));
+        i = i + 1;
+    };
+    return status;
+};
+
+con FMT_PRINT: int = 0;
+con FMT_WRITE: int = 1;
+con FMT_CHECK: int = 2;
+
+pro format_one(path: str, mode: int, indent: str): int = {
+    var loaded: Loaded = load(path);
+    if (not loaded.ok) { return EXIT_USAGE; };
+    var parsed: parse::Parsed = parse::parse_bytes(loaded.bytes);
+    if (not parse::is_clean([bor]parsed)) {
+        print_findings(path, [bor]parsed, true);
+        return EXIT_FINDINGS;
+    };
+    var options: format::Options = { indent = indent };
+    var formatted: str = format::format_tree([bor]parsed.tree, options);
+    if (mode == FMT_PRINT) {
+        std::io::write(formatted);
+        return 0;
+    };
+    if (formatted == source::text_of([bor]parsed.tree.source)) { return 0; };
+    if (mode == FMT_CHECK) {
+        std::io::write(path + "\n");
+        return EXIT_FINDINGS;
+    };
+    std::fs::write_file(path, formatted);
+    if (.os_error_kind() != 0) {
+        std::io::write_err("libbash: " + path + ": " + .os_error() + "\n");
+        return EXIT_USAGE;
+    };
+    return 0;
+};
+
+pro run_fmt(args[bor]: vec[str]): int = {
+    var[mut] mode: int = FMT_PRINT;
+    var[mut] indent: str = "    ";
+    var[mut] paths: vec[str] = {};
+    var argc: int = .len(args);
+    var[mut] i: int = 1;
+    while (i < argc) {
+        var arg: str = args[i];
+        i = i + 1;
+        if (arg == "--write") { mode = FMT_WRITE; }
+        else if (arg == "--check") { mode = FMT_CHECK; }
+        else if (arg == "--tabs") { indent = "\t"; }
+        else if (arg == "--indent") {
+            var[mut] width: int = -1;
+            if (i < argc) { width = std::strn::to_int(args[i], -1); };
+            if (width < 0 or width > 64) { return usage_error("--indent expects a number of spaces up to 64"); };
+            indent = std::strn::repeat(" ", width);
+            i = i + 1;
+        } else if (std::strn::starts_with(arg, "--")) {
+            return usage_error("unknown option '" + arg + "'");
+        } else { paths.push(arg); };
+    };
+    if (.len(paths) == 0) { paths.push("-"); };
+    var[mut] status: int = 0;
+    var n: int = .len(paths);
+    i = 0;
+    while (i < n) {
+        var path: str = paths[i];
+        if (path == "-" and mode == FMT_WRITE) { return usage_error("--write needs a FILE"); };
+        status = .max(status, format_one(path, mode, indent));
+        i = i + 1;
+    };
+    return status;
+};
+
+pro run_tokens(path: str): int = {
+    var loaded: Loaded = load(path);
+    if (not loaded.ok) { return EXIT_USAGE; };
+    var lexing: lex::Lexing = lex::lex_bytes(loaded.bytes);
+    var[mut] out: vec[u8] = {};
+    var[mut] offset: int = 0;
+    var n: int = .len(lexing.tokens);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var token: lex::Lexed = lexing.tokens[i];
+        var own: source::Span = source::span(offset, offset + token.length);
+        source::push_text([mut, bor]out, tree::kind_name(token.kind) + "@" + source::span_text(own) + "\n");
+        offset = offset + token.length;
+        i = i + 1;
+    };
+    n = .len(lexing.unclosed);
+    i = 0;
+    while (i < n) {
+        var open: lex::Unclosed = lexing.unclosed[i];
+        source::push_text([mut, bor]out, "unclosed " + open.opener + "@" + .int_to_str(open.start) + "\n");
+        i = i + 1;
+    };
+    std::io::write(.str_from_bytes(out));
+    return 0;
+};
+
+// The arguments after the command, or `-` when there are none.
+fun operands(args[bor]: vec[str]): vec[str] = {
+    var[mut] out: vec[str] = {};
+    var n: int = .len(args);
+    var[mut] i: int = 1;
+    while (i < n) {
+        out.push(args[i]);
+        i = i + 1;
+    };
+    if (n <= 1) { out.push("-"); };
+    return out;
+};
+
+pro[exp] run_cli(args[bor]: vec[str]): int = {
+    if (.len(args) == 0) {
+        std::io::echo_str(help_text());
+        return 0;
+    };
+    var name: str = args[0];
+    if (name == "--help" or name == "-h" or name == "help") {
+        std::io::echo_str(help_text());
+        return 0;
+    };
+    if (name == "--version" or name == "-V") {
+        std::io::echo_str(version_text());
+        return 0;
+    };
+    if (name == "fmt") { return run_fmt(args); };
+    var rest: vec[str] = operands(args);
+    var[mut] i: int = 0;
+    while (i < .len(rest)) {
+        if (.len(rest[i]) > 1 and std::strn::starts_with(rest[i], "-")) {
+            return usage_error("unknown option '" + rest[i] + "'");
+        };
+        i = i + 1;
+    };
+    if (name == "check") { return run_check([bor]rest); };
+    if (name != "parse" and name != "tokens") { return usage_error("unknown command '" + name + "'"); };
+    if (.len(rest) > 1) { return usage_error("`" + name + "` takes one FILE"); };
+    if (name == "parse") { return run_parse(rest[0]); };
+    return run_tokens(rest[0]);
+};

@@ -1,0 +1,58 @@
+// Findings the parser collects beside the tree; none of them stops a parse.
+
+con[exp] SEVERITY_ERROR: int = 0;
+con[exp] SEVERITY_WARNING: int = 1;
+
+con[exp] COMPLETE: int = 0;
+con[exp] UNFINISHED: int = 1;
+con[exp] INVALID: int = 2;
+
+// An unclosed construct is reported at its opener. `opener.start` is -1 when there is none.
+// `unfinished` marks input that ran out while the construct was still open.
+typ[exp] Diag: rec = {
+    span: source::Span,
+    message: str,
+    expected: vec[int],
+    opener: source::Span,
+    unfinished: bol,
+    severity: int,
+};
+
+fun[exp] new_diag(pos: source::Span, message: str): Diag = {
+    return {
+        span = pos,
+        message = message,
+        expected = {},
+        opener = source::span(-1, -1),
+        unfinished = false,
+        severity = SEVERITY_ERROR,
+    };
+};
+
+fun[exp] has_opener(d[bor]: Diag): bol = {
+    return d.opener.start >= 0;
+};
+
+// The expected kinds that have a fixed spelling, as written.
+fun[exp] expected_text(d[bor]: Diag): vec[str] = {
+    var[mut] out: vec[str] = {};
+    var n: int = .len(d.expected);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var text: str = tree::static_text(d.expected[i]);
+        if (.len(text) > 0) { out.push(text); };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] severity_name(severity: int): str = {
+    if (severity == SEVERITY_WARNING) { return "Warning"; };
+    return "Error";
+};
+
+fun[exp] completeness_name(state: int): str = {
+    if (state == COMPLETE) { return "Complete"; };
+    if (state == UNFINISHED) { return "Unfinished"; };
+    return "Invalid";
+};

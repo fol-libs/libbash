@@ -1,0 +1,155 @@
+// The expression inside `[[ ... ]]`, where `<` compares and `&&` joins tests.
+
+pro cond_command(p[mut, bor]: Parser): non = {
+    var opened: int = position([bor]p);
+    start(p, tree::COND_COMMAND);
+    bump_as(p, tree::L_BRACKET_BRACKET);
+    if (not at_cond_end([bor]p)) { cond_or(p); };
+    if (not eat_keyword(p, tree::R_BRACKET_BRACKET)) { unclosed(p, "[[", opened, tree::R_BRACKET_BRACKET); };
+    trailing_redirects(p);
+    finish(p);
+    return;
+};
+
+fun at_cond_end(p[bor]: Parser): bol = {
+    return at_end(p) or at_keyword(p, tree::R_BRACKET_BRACKET);
+};
+
+pro cond_or(p[mut, bor]: Parser): non = {
+    var from: tree::Checkpoint = mark(p);
+    cond_and(p);
+    if (not sees([bor]p, tree::PIPE_PIPE)) { return; };
+    start_from(p, from, tree::COND_OR);
+    while (eat(p, tree::PIPE_PIPE)) {
+        skip_newlines(p);
+        cond_and(p);
+    };
+    finish(p);
+    return;
+};
+
+pro cond_and(p[mut, bor]: Parser): non = {
+    var from: tree::Checkpoint = mark(p);
+    cond_not(p);
+    if (not sees([bor]p, tree::AND_AND)) { return; };
+    start_from(p, from, tree::COND_AND);
+    while (eat(p, tree::AND_AND)) {
+        skip_newlines(p);
+        cond_not(p);
+    };
+    finish(p);
+    return;
+};
+
+// A term, which may begin after newlines.
+pro cond_not(p[mut, bor]: Parser): non = {
+    skip_newlines(p);
+    if (not descend(p)) {
+        if (not at_end([bor]p)) { bump_error(p); };
+        return;
+    };
+    if (at_keyword([bor]p, tree::BANG)) {
+        start(p, tree::COND_NOT);
+        bump_as(p, tree::BANG);
+        cond_not(p);
+        finish(p);
+    } else {
+        cond_primary(p);
+    };
+    ascend(p);
+    return;
+};
+
+// The tests that take one operand: every `-x` letter bash has.
+fun at_unary(p[bor]: Parser): bol = {
+    var index: int = significant(p, 0);
+    if (kind_from(p, index) != tree::TEXT or p.tokens[index].length != 2) { return false; };
+    var begin: int = p.starts[index];
+    if (p.builder.source.bytes[begin] != 45) { return false; };
+    var letter: str = .byte_to_str(source::byte_at([bor]p.builder.source.bytes, begin + 1));
+    return .str_find("abcdefghkprstuwxznovRGLNOS", letter) >= 0;
+};
+
+// The kind to give the operator after a left operand, or -1.
+fun binary_operator(p[bor]: Parser): int = {
+    var index: int = significant(p, 0);
+    var kind: int = kind_from(p, index);
+    if (kind == tree::LESS or kind == tree::GREAT) { return kind; };
+    if (kind != tree::TEXT) { return -1; };
+    if (text_is(p, index, "=") or text_is(p, index, "==") or text_is(p, index, "!=") or text_is(p, index, "=~")
+        or text_is(p, index, "-eq") or text_is(p, index, "-ne") or text_is(p, index, "-lt")
+        or text_is(p, index, "-le") or text_is(p, index, "-gt") or text_is(p, index, "-ge")
+        or text_is(p, index, "-ef") or text_is(p, index, "-nt") or text_is(p, index, "-ot")) {
+        return tree::TEXT;
+    };
+    return -1;
+};
+
+pro cond_primary(p[mut, bor]: Parser): non = {
+    if (sees([bor]p, tree::L_PAREN)) {
+        start(p, tree::COND_GROUP);
+        bump(p);
+        if (not at_cond_end([bor]p)) { cond_or(p); };
+        if (not eat(p, tree::R_PAREN)) { complain(p, "this `(` was never closed"); };
+        finish(p);
+        skip_newlines(p);
+        return;
+    };
+    if (at_unary([bor]p)) {
+        start(p, tree::COND_UNARY);
+        word(p);
+        if (at_word([bor]p)) { word(p); }
+        else { complain(p, "this test needs something to test"); };
+        finish(p);
+        skip_newlines(p);
+        return;
+    };
+    if (not at_word([bor]p)) {
+        complain(p, "this is not part of a `[[ ]]` test");
+        bump_error(p);
+        return;
+    };
+    var from: tree::Checkpoint = mark(p);
+    start(p, tree::COND_WORD);
+    word(p);
+    finish(p);
+    // Newlines after a bare word are left in place.
+    var operator: int = binary_operator([bor]p);
+    if (operator < 0) { return; };
+    var index: int = significant([bor]p, 0);
+    var regex: bol = text_is([bor]p, index, "=~");
+    start_from(p, from, tree::COND_BINARY);
+    bump_as(p, operator);
+    right_operand(p, regex);
+    finish(p);
+    skip_newlines(p);
+    return;
+};
+
+// The operand on the right of a comparison. A regex owns its parentheses, the blanks inside
+// them, and `|`; a `)` it did not open belongs to the group around it.
+pro right_operand(p[mut, bor]: Parser, regex: bol): non = {
+    skip_trivia(p);
+    if (at_cond_end([bor]p) or raw_kind([bor]p) == tree::NEWLINE) {
+        complain(p, "this comparison has nothing on its right");
+        return;
+    };
+    start(p, tree::COND_WORD);
+    var[mut] nested: int = 0;
+    while (true) {
+        var kind: int = raw_kind([bor]p);
+        if (kind < 0) { break; };
+        if (tree::is_word_piece(kind)) {
+            word_piece(p);
+        } else if (not regex) {
+            break;
+        } else {
+            if (kind == tree::L_PAREN) { nested = nested + 1; }
+            else if (kind == tree::R_PAREN and nested > 0) { nested = nested - 1; }
+            else if (kind != tree::PIPE and nested == 0) { break; };
+            bump_raw(p);
+        };
+    };
+    finish(p);
+    return;
+};

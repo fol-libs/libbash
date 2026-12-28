@@ -1,0 +1,406 @@
+// The lexer: token kinds and boundaries, and what it reports as left open.
+
+pro words_and_the_space_between_them(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("echo hi", "Text[echo] Whitespace[ ] Text[hi]");
+    return expect_none("lexer: words and the space between them", bad);
+};
+
+pro a_comment_needs_to_start_a_word(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("# c", "Comment[# c]");
+    bad = bad + lexes("echo # c", "Text[echo] Whitespace[ ] Comment[# c]");
+    bad = bad + lexes("echo a#b", "Text[echo] Whitespace[ ] Text[a#b]");
+    return expect_none("lexer: a comment needs to start a word", bad);
+};
+
+pro operators_take_the_longest_match(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("&&", "AndAnd[&&]");
+    bad = bad + lexes(";;&", "SemiSemiAmp[;;&]");
+    bad = bad + lexes(";;", "SemiSemi[;;]");
+    bad = bad + lexes("<<-", "LessLessDash[<<-]");
+    bad = bad + lexes("<<<", "LessLessLess[<<<]");
+    bad = bad + lexes("<<", "LessLess[<<]");
+    bad = bad + lexes("&>>", "AmpGreatGreat[&>>]");
+    return expect_none("lexer: operators take the longest match", bad);
+};
+
+pro quotes_hold_their_contents_together(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("'a b'", "SingleQuoted['a b']");
+    bad = bad + lexes("\"a b\"", "DoubleQuote[\"] Text[a b] DoubleQuote[\"]");
+    return expect_none("lexer: quotes hold their contents together", bad);
+};
+
+pro an_unterminated_quote_runs_to_the_end_rather_than_hanging(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("'abc", "SingleQuoted['abc]");
+    bad = bad + lexes("\"abc", "DoubleQuote[\"] Text[abc]");
+    return expect_none("lexer: an unterminated quote runs to the end rather than hanging", bad);
+};
+
+pro a_backslash_escapes_only_some_things_inside_double_quotes(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("\"\\$ \\d\"", "DoubleQuote[\"] Escaped[\\$] Text[ ] Text[\\d] DoubleQuote[\"]");
+    return expect_none("lexer: a backslash escapes only some things inside double quotes", bad);
+};
+
+pro ansi_c_quoting_lets_a_backslash_protect_the_closing_quote(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("$'quote:\\' rest'", "AnsiCQuoted[$'quote:\\' rest']");
+    bad = bad + lexes("$'a\\nb'", "AnsiCQuoted[$'a\\nb']");
+    return expect_none("lexer: ansi c quoting lets a backslash protect the closing quote", bad);
+};
+
+pro ansi_c_quoting_is_inert_inside_double_quotes(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("\"$'a'\"", "DoubleQuote[\"] Dollar[$] Text['a'] DoubleQuote[\"]");
+    return expect_none("lexer: ansi c quoting is inert inside double quotes", bad);
+};
+
+pro a_line_continuation_does_not_break_the_word_it_is_in(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("ab\\\ncd", "Text[ab] LineContinuation[\\\n] Text[cd]");
+    bad = bad + lexes("ab\\\n#c", "Text[ab] LineContinuation[\\\n] Text[#c]");
+    return expect_none("lexer: a line continuation does not break the word it is in", bad);
+};
+
+pro a_parameter_expansion_names_its_parts(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("${x:-d}", "DollarBrace[${] Text[x] ParamOp[:-] Text[d] RBrace[}]");
+    return expect_none("lexer: a parameter expansion names its parts", bad);
+};
+
+pro an_operator_before_the_name_is_told_from_one_after_it(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("${#x}", "DollarBrace[${] ParamOp[#] Text[x] RBrace[}]");
+    bad = bad + lexes("${x#y}", "DollarBrace[${] Text[x] ParamOp[#] Text[y] RBrace[}]");
+    return expect_none("lexer: an operator before the name is told from one after it", bad);
+};
+
+pro an_operator_stops_where_the_operand_begins(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("${x:-/tmp}", "DollarBrace[${] Text[x] ParamOp[:-] Text[/tmp] RBrace[}]");
+    bad = bad + lexes("${x//a/b}", "DollarBrace[${] Text[x] ParamOp[//] Text[a/b] RBrace[}]");
+    bad = bad + lexes("${x/#a/b}", "DollarBrace[${] Text[x] ParamOp[/#] Text[a/b] RBrace[}]");
+    return expect_none("lexer: an operator stops where the operand begins", bad);
+};
+
+pro a_subscript_is_its_own_pair(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("${a[0]}", "DollarBrace[${] Text[a] LBracket[[] Text[0] RBracket[]] RBrace[}]");
+    bad = bad + lexes("${h[i+1]}", "DollarBrace[${] Text[h] LBracket[[] Text[i] Text[+1] RBracket[]] RBrace[}]");
+    bad = bad + lexes("${h[-1]}", "DollarBrace[${] Text[h] LBracket[[] Text[-1] RBracket[]] RBrace[}]");
+    bad = bad + lexes("${a[@]}", "DollarBrace[${] Text[a] LBracket[[] Text[@] RBracket[]] RBrace[}]");
+    return expect_none("lexer: a subscript is its own pair", bad);
+};
+
+pro a_command_substitution_holds_ordinary_shell(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("$(echo hi)", "DollarParen[$(] Text[echo] Whitespace[ ] Text[hi] RParen[)]");
+    return expect_none("lexer: a command substitution holds ordinary shell", bad);
+};
+
+pro arithmetic_finds_its_own_end(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("$((1 + 2))", "DollarParenParen[$((] Text[1 + 2] RParenRParen[))]");
+    return expect_none("lexer: arithmetic finds its own end", bad);
+};
+
+pro arithmetic_counts_its_nested_parentheses(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("$(( (1+2)*3 ))", "DollarParenParen[$((] Text[ (1+2)*3 ] RParenRParen[))]");
+    return expect_none("lexer: arithmetic counts its nested parentheses", bad);
+};
+
+pro empty_arithmetic_does_not_swallow_its_closer(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("$(())", "DollarParenParen[$((] RParenRParen[))]");
+    return expect_none("lexer: empty arithmetic does not swallow its closer", bad);
+};
+
+pro a_tilde_only_counts_at_the_start_of_a_word(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("~/x", "Tilde[~] Text[/x]");
+    bad = bad + lexes("~user", "Tilde[~user]");
+    bad = bad + lexes("a~b", "Text[a~b]");
+    return expect_none("lexer: a tilde only counts at the start of a word", bad);
+};
+
+pro a_here_document_body_starts_on_the_next_line(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<EOF\nbody\nEOF\n", "Text[cat] Whitespace[ ] LessLess[<<] Text[EOF] Newline[\n] HeredocText[body\n] HeredocEnd[EOF\n]");
+    return expect_none("lexer: a here document body starts on the next line", bad);
+};
+
+pro a_dash_strips_tabs_before_the_terminator(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<-EOF\n\tbody\n\tEOF\n", "Text[cat] Whitespace[ ] LessLessDash[<<-] Text[EOF] Newline[\n] HeredocText[\tbody\n] HeredocEnd[\tEOF\n]");
+    bad = bad + lexes("cat <<EOF\n\tEOF\n", "Text[cat] Whitespace[ ] LessLess[<<] Text[EOF] Newline[\n] HeredocText[\tEOF\n]");
+    return expect_none("lexer: a dash strips tabs before the terminator", bad);
+};
+
+pro a_quoted_delimiter_still_closes_the_body(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<'EOF'\n$x\nEOF\n", "Text[cat] Whitespace[ ] LessLess[<<] SingleQuoted['EOF'] Newline[\n] HeredocText[$x\n] HeredocEnd[EOF\n]");
+    return expect_none("lexer: a quoted delimiter still closes the body", bad);
+};
+
+pro a_space_before_the_delimiter_is_allowed(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat << EOF\nx\nEOF\n", "Text[cat] Whitespace[ ] LessLess[<<] Whitespace[ ] Text[EOF] Newline[\n] HeredocText[x\n] HeredocEnd[EOF\n]");
+    return expect_none("lexer: a space before the delimiter is allowed", bad);
+};
+
+pro two_here_documents_on_one_line_take_their_bodies_in_order(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<A <<B\na\nA\nb\nB\n", "Text[cat] Whitespace[ ] LessLess[<<] Text[A] Whitespace[ ] LessLess[<<] Text[B] Newline[\n] HeredocText[a\n] HeredocEnd[A\n] HeredocText[b\n] HeredocEnd[B\n]");
+    return expect_none("lexer: two here documents on one line take their bodies in order", bad);
+};
+
+pro an_unterminated_body_runs_to_the_end_of_the_file(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<EOF\nbody\n", "Text[cat] Whitespace[ ] LessLess[<<] Text[EOF] Newline[\n] HeredocText[body\n]");
+    return expect_none("lexer: an unterminated body runs to the end of the file", bad);
+};
+
+pro a_here_string_is_not_a_here_document(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("cat <<<word\nnext\n", "Text[cat] Whitespace[ ] LessLessLess[<<<] Text[word] Newline[\n] Text[next] Newline[\n]");
+    return expect_none("lexer: a here string is not a here document", bad);
+};
+
+pro a_lone_dollar_is_just_a_character(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + lexes("5$", "Text[5] Dollar[$]");
+    return expect_none("lexer: a lone dollar is just a character", bad);
+};
+
+pro an_extglob_group_is_part_of_its_word(): int = {
+    var[mut] bad: int = 0;
+    var scripts: vec[str] = {
+        "echo @(a b|c)",
+        "ls !(*.txt|*.md)",
+        "echo x*(\"a b\"|$v)y +(a|+(b))",
+        "v=${x##+(a)}",
+        "ls !(x)",
+        "true && echo ?(x)",
+        "echo $(a) !(x)",
+        "echo `a` !(x)",
+    };
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        var text: str = scripts[i];
+        var opened: int = count_of(text, libbash::tree::L_PAREN) + count_of(text, libbash::tree::PIPE);
+        bad = bad + holds(text, opened == 0);
+        i = i + 1;
+    };
+    bad = bad + holds("spaces", count_of("echo @(a b|c)", libbash::tree::WHITESPACE) == 1);
+    return expect_none("lexer: an extglob group is part of its word", bad);
+};
+
+pro a_negated_subshell_stays_one(): int = {
+    var[mut] bad: int = 0;
+    var scripts: vec[str] = {
+        "!(echo hi)",
+        "true && !(false)",
+        "if !(false); then :; fi",
+        "x | !(y)",
+    };
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        var text: str = scripts[i];
+        bad = bad + holds(text, count_of(text, libbash::tree::L_PAREN) > 0);
+        i = i + 1;
+    };
+    var arms: vec[str] = {
+        "case y in !(x)) ;; esac",
+        "case y in\n!(x)) ;;\n!(z)) ;; esac",
+    };
+    i = 0;
+    while (i < .len(arms)) {
+        bad = bad + holds(arms[i], count_of(arms[i], libbash::tree::L_PAREN) == 0);
+        i = i + 1;
+    };
+    return expect_none("lexer: a negated subshell stays one", bad);
+};
+
+// Tokens cover the input, none is empty, and each ends on a character boundary.
+pro tiles(text: str): bol = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var lexing: libbash::lex::Lexing = libbash::lex::lex(text);
+    var[mut] offset: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(lexing.tokens)) {
+        if (lexing.tokens[i].length <= 0) { return false; };
+        offset = offset + lexing.tokens[i].length;
+        if (not libbash::source::is_boundary([bor]bytes, offset)) { return false; };
+        i = i + 1;
+    };
+    return offset == .len(bytes);
+};
+
+pro the_tokens_tile_the_input(): int = {
+    var[mut] bad: int = 0;
+    var scripts: vec[str] = {
+        "",
+        "\n",
+        "echo hi",
+        "echo   hi\t\n",
+        "# a comment",
+        "echo a#b",
+        "echo # a comment",
+        "a && b || c | d & e; f",
+        "a ;; b ;& c ;;& d",
+        "cmd >out 2>&1 <in >>app <>rw >|clob &>both &>>more",
+        "cat <<EOF\nbody\nEOF",
+        "cat <<EOF\nbody\n",
+        "cat <<-EOF\n\tbody\n\tEOF\n",
+        "cat <<'EOF'\n$x\nEOF\n",
+        "cat << EOF\nx\nEOF\n",
+        "cat <<A <<B\na\nA\nb\nB\n",
+        "cat <<EOF | grep x\nbody\nEOF\n",
+        "cat <<<'here string'",
+        "$'quote:\\' rest'",
+        "\"$'a'\"",
+        "'single'",
+        "'unterminated",
+        "\"double\"",
+        "\"unterminated",
+        "\"a b\tc\nd\"",
+        "\"escapes: \\$ \\` \\\" \\\\ and \\d\"",
+        "a\\ b",
+        "trailing\\",
+        "$HOME $? $$ $1 $@ $* $# $! $- $_",
+        "$",
+        "5$",
+        "${x}",
+        "${x:-default}",
+        "${x:=set} ${x:?msg} ${x:+alt}",
+        "${#x} ${!x}",
+        "${x#pre} ${x##pre} ${x%suf} ${x%%suf}",
+        "${x/a/b} ${x//a/b} ${x^^} ${x,,}",
+        "${a[0]} ${a[@]}",
+        "${x:-$(echo nested)}",
+        "$(echo hi)",
+        "$(echo $(echo deep))",
+        "`echo old`",
+        "$((1 + 2))",
+        "$(( (1 + 2) * 3 ))",
+        "$(())",
+        "~ ~/x ~user/x a~b",
+        "echo a\\\nb",
+        "\\\n",
+        "for i in 1 2 3; do echo \"$i\"; done",
+        "if [[ -f x ]]; then echo y; fi",
+        "f() { echo hi; }",
+        "case $x in a) echo a;; *) echo b;; esac",
+        "x=1 y=2 env",
+        "arr=(a b c)",
+        "echo é ü 日本語",
+        "((((((",
+        "))))))",
+        "$${}{$",
+        "\t \r\n  \t\n",
+    };
+    var[mut] i: int = 0;
+    while (i < .len(scripts)) {
+        var text: str = scripts[i];
+        bad = bad + holds(text, tiles(text));
+        i = i + 1;
+    };
+    return expect_none("lexer: the tokens tile the input", bad);
+};
+
+// What the lexer left open, as `opener@offset`.
+pro left_open(text: str): str = {
+    var lexing: libbash::lex::Lexing = libbash::lex::lex(text);
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(lexing.unclosed)) {
+        out.push(lexing.unclosed[i].opener + "@" + .int_to_str(lexing.unclosed[i].start));
+        i = i + 1;
+    };
+    return joined(out);
+};
+
+pro what_was_left_open_is_reported(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + same("echo 'abc", left_open("echo 'abc"), "'@5");
+    bad = bad + same("echo \"abc", left_open("echo \"abc"), "\"@5");
+    bad = bad + same("echo $(ls", left_open("echo $(ls"), "$(@5");
+    bad = bad + same("echo ${x", left_open("echo ${x"), "${@5");
+    bad = bad + same("echo `ls", left_open("echo `ls"), "`@5");
+    bad = bad + same("cat <<EOF\nbody\n", left_open("cat <<EOF\nbody\n"), "<<@4");
+    bad = bad + same("$'abc", left_open("$'abc"), "$'@0");
+    bad = bad + same("echo 'abc' \"d\" $(e) `f`", left_open("echo 'abc' \"d\" $(e) `f`"), "");
+    bad = bad + same("x=`cat <<E\nbody\nE`\n", left_open("x=`cat <<E\nbody\nE`\n"), "");
+    bad = bad + same("x=`cat <<E\nbody\nE\n`\n", left_open("x=`cat <<E\nbody\nE\n`\n"), "");
+    bad = bad + same("cat <<E\nEx\nE\n", left_open("cat <<E\nEx\nE\n"), "");
+    return expect_none("lexer: what was left open is reported", bad);
+};
+
+pro encloses(text: str, kind: int, length: int): int = {
+    var found: libbash::lex::Enclosed = libbash::lex::enclosed(text);
+    return holds(text, found.kind == kind and (kind < 0 or found.length == length));
+};
+
+pro an_opener_closes_where_its_closer_is(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + encloses("$(a) b", libbash::tree::DOLLAR_PAREN, 4);
+    bad = bad + encloses("$((1))x", libbash::tree::DOLLAR_PAREN_PAREN, 6);
+    bad = bad + encloses("${x:-y}z", libbash::tree::DOLLAR_BRACE, 7);
+    bad = bad + encloses("`a` b", libbash::tree::BACKTICK, 3);
+    bad = bad + encloses("<(a) b", libbash::tree::PROC_SUB_IN, 4);
+    bad = bad + encloses("$((cd /) ; pwd)", libbash::tree::DOLLAR_PAREN, 15);
+    bad = bad + encloses("$(cat <<EOF\nDon't ) \"\nEOF\n)", libbash::tree::DOLLAR_PAREN, 27);
+    bad = bad + encloses("$(echo $'it\\'s )')", libbash::tree::DOLLAR_PAREN, 18);
+    bad = bad + encloses("$(# a ) in a comment\necho hi)", libbash::tree::DOLLAR_PAREN, 29);
+    bad = bad + encloses("$(case a in a) echo;; esac)", libbash::tree::DOLLAR_PAREN, 27);
+    bad = bad + encloses("$(echo \"a)b\")", libbash::tree::DOLLAR_PAREN, 13);
+    bad = bad + encloses("$([[ a =~ (b| c) ]])", libbash::tree::DOLLAR_PAREN, 20);
+    bad = bad + encloses("${y:-$'it\\'s'}", libbash::tree::DOLLAR_BRACE, 14);
+    bad = bad + encloses("abc", -1, 0);
+    bad = bad + encloses("$x", -1, 0);
+    bad = bad + encloses("$(echo", -1, 0);
+    bad = bad + encloses("$((1+2)", -1, 0);
+    bad = bad + encloses("${x", -1, 0);
+    return expect_none("lexer: an opener closes where its closer is", bad);
+};
+
+pro lexer_suite(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + words_and_the_space_between_them();
+    bad = bad + a_comment_needs_to_start_a_word();
+    bad = bad + operators_take_the_longest_match();
+    bad = bad + quotes_hold_their_contents_together();
+    bad = bad + an_unterminated_quote_runs_to_the_end_rather_than_hanging();
+    bad = bad + a_backslash_escapes_only_some_things_inside_double_quotes();
+    bad = bad + ansi_c_quoting_lets_a_backslash_protect_the_closing_quote();
+    bad = bad + ansi_c_quoting_is_inert_inside_double_quotes();
+    bad = bad + a_line_continuation_does_not_break_the_word_it_is_in();
+    bad = bad + a_parameter_expansion_names_its_parts();
+    bad = bad + an_operator_before_the_name_is_told_from_one_after_it();
+    bad = bad + an_operator_stops_where_the_operand_begins();
+    bad = bad + a_subscript_is_its_own_pair();
+    bad = bad + a_command_substitution_holds_ordinary_shell();
+    bad = bad + arithmetic_finds_its_own_end();
+    bad = bad + arithmetic_counts_its_nested_parentheses();
+    bad = bad + empty_arithmetic_does_not_swallow_its_closer();
+    bad = bad + a_tilde_only_counts_at_the_start_of_a_word();
+    bad = bad + a_here_document_body_starts_on_the_next_line();
+    bad = bad + a_dash_strips_tabs_before_the_terminator();
+    bad = bad + a_quoted_delimiter_still_closes_the_body();
+    bad = bad + a_space_before_the_delimiter_is_allowed();
+    bad = bad + two_here_documents_on_one_line_take_their_bodies_in_order();
+    bad = bad + an_unterminated_body_runs_to_the_end_of_the_file();
+    bad = bad + a_here_string_is_not_a_here_document();
+    bad = bad + a_lone_dollar_is_just_a_character();
+    bad = bad + an_extglob_group_is_part_of_its_word();
+    bad = bad + a_negated_subshell_stays_one();
+    bad = bad + the_tokens_tile_the_input();
+    bad = bad + what_was_left_open_is_reported();
+    bad = bad + an_opener_closes_where_its_closer_is();
+    return bad;
+};
