@@ -16,7 +16,7 @@ Global flags:
 | Flag | Description |
 | :--- | :--- |
 | `-h`, `--help`, `help` | Print usage help and exit `0` |
-| `-V`, `--version` | Print `libbash 0.1.0` (`app::VERSION`) and exit `0` |
+| `-V`, `--version` | Print `libbash 0.2.0` (`app::VERSION`) and exit `0` |
 
 Invoking `libbash` with no arguments also prints help text and exits `0`.
 
@@ -125,7 +125,7 @@ The CLI entrypoint is itself an exported FOL procedure, allowing tests or host t
 
 | Export | Signature | Description |
 | :--- | :--- | :--- |
-| `VERSION` | `con[exp] VERSION: str = "0.1.0"` | CLI version string |
+| `VERSION` | `con[exp] VERSION: str = "0.2.0"` | CLI version string |
 | `version_text` | `fun[exp] version_text(): str` | `"libbash " + VERSION` |
 | `help_text` | `fun[exp] help_text(): str` | Complete usage string |
 | `run_cli` | `pro[exp] run_cli(args[bor]: vec[str]): int` | Execute the CLI with argument vector (excluding `argv[0]`) and return exit code |
