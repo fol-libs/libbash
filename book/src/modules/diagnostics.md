@@ -112,7 +112,7 @@ fun format_finding(src[bor]: libbash::source::Source, found[bor]: libbash::diag:
     out = out + found.message;
     var wanted: vec[str] = libbash::diag::expected_text(found);
     if (.len(wanted) > 0) {
-        out = out + " (expected `" + std::strn::join(wanted, "`, `") + "`)";
+        out = out + " (expected `" + std::strn::join([bor]wanted, "`, `") + "`)";
     };
     return out;
 };

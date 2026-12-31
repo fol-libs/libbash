@@ -39,9 +39,7 @@ pro usage_error(message: str): int = {
 pro unreadable(path: str): str = {
     if (not .file_exists(path)) { return "no such file"; };
     if (not .is_file(path)) { return ""; };
-    var handle: int = std::fs::open_read(path);
-    if (handle < 0) { return "cannot be read"; };
-    std::fs::close(handle);
+    if (check(std::fs::open_read(path))) { return "cannot be read"; };
     return "";
 };
 
@@ -82,7 +80,7 @@ fun finding_text(src[bor]: source::Source, found[bor]: diag::Diag): str = {
     if (found.severity == diag::SEVERITY_WARNING) { line = line + "warning: "; };
     line = line + found.message;
     var wanted: vec[str] = diag::expected_text(found);
-    if (.len(wanted) > 0) { line = line + " (expected `" + std::strn::join(wanted, "`, `") + "`)"; };
+    if (.len(wanted) > 0) { line = line + " (expected `" + std::strn::join([bor]wanted, "`, `") + "`)"; };
     return line;
 };
 
@@ -166,9 +164,8 @@ pro format_one(path: str, mode: int, indent: str): int = {
         std::io::write(path + "\n");
         return EXIT_FINDINGS;
     };
-    std::fs::write_file(path, formatted);
-    if (.os_error_kind() != 0) {
-        std::io::write_err("libbash: " + path + ": " + .os_error() + "\n");
+    std::fs::write_file(path, formatted) || on(e) {
+        std::io::write_err("libbash: " + path + ": " + e.message + "\n");
         return EXIT_USAGE;
     };
     return 0;

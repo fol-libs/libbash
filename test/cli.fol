@@ -7,20 +7,20 @@ pro exits(args: vec[str], want: int): int = {
 
 pro files_checks(path: str): int = {
     var[mut] bad: int = 0;
-    std::fs::write_file(path, "if a;then b;fi");
+    std::fs::write_file(path, "if a;then b;fi") || panic "the test file cannot be written";
     bad = bad + exits({ "check", path }, 0) + exits({ "fmt", "--check", path }, 1);
     bad = bad + exits({ "fmt", "--write", "--indent", "2", path }, 0);
-    bad = bad + same("--write", std::fs::read_file(path), "if a; then\n  b\nfi\n");
+    bad = bad + same("--write", std::fs::read_file(path) || "", "if a; then\n  b\nfi\n");
     bad = bad + exits({ "fmt", "--write", "--tabs", path }, 0) + exits({ "fmt", "--check", "--tabs", path }, 0);
-    bad = bad + same("--tabs", std::fs::read_file(path), "if a; then\n\tb\nfi\n");
-    std::fs::write_file(path, "if a; then b");
+    bad = bad + same("--tabs", std::fs::read_file(path) || "", "if a; then\n\tb\nfi\n");
+    std::fs::write_file(path, "if a; then b") || panic "the test file cannot be written";
     bad = bad + exits({ "check", path }, 1) + exits({ "fmt", "--write", path }, 1);
-    bad = bad + same("refused", std::fs::read_file(path), "if a; then b");
+    bad = bad + same("refused", std::fs::read_file(path) || "", "if a; then b");
     return bad;
 };
 
 pro cli_suite(): int = {
-    var path: str = std::fs::temp_path("libbash");
+    var path: str = std::fs::temp_path("libbash") || panic "no temporary folder";
     var bad: int = files_checks(path);
     .remove_file(path);
     return expect_none("app: files are checked and rewritten in place", bad)

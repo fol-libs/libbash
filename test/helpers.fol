@@ -32,7 +32,7 @@ pro holds(input: str, ok: bol): int = {
 };
 
 fun joined(parts: vec[str]): str = {
-    return std::strn::join(parts, "|");
+    return std::strn::join([bor]parts, "|");
 };
 
 // Every token as `Kind[text]`.
@@ -49,7 +49,7 @@ pro token_list(text: str): str = {
         offset = next;
         i = i + 1;
     };
-    return std::strn::join(out, " ");
+    return std::strn::join([bor]out, " ");
 };
 
 pro lexes(text: str, want: str): int = {

@@ -6,7 +6,7 @@ pro test_shape(text: str): str = {
     var[mut] out: vec[str] = {};
     var root: int = parsed.tree.root;
     collect_tests([bor]parsed.tree, root, [mut, bor]out);
-    return std::strn::join(out, " ");
+    return std::strn::join([bor]out, " ");
 };
 
 pro collect_tests(t[bor]: libbash::tree::Tree, id: int, out[mut, bor]: vec[str]): non = {
@@ -168,7 +168,7 @@ pro found(text: str): str = {
         if (parsed.errors[i].unfinished) { line = line + " unfinished"; };
         if (parsed.errors[i].severity == libbash::diag::SEVERITY_WARNING) { line = line + " warning"; };
         var wanted: vec[str] = libbash::diag::expected_text([bor]parsed.errors[i]);
-        out.push(line + " [" + std::strn::join(wanted, " ") + "]");
+        out.push(line + " [" + std::strn::join([bor]wanted, " ") + "]");
         i = i + 1;
     };
     return joined(out);
