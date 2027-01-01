@@ -72,7 +72,8 @@ fol code run -- parse script.sh
 ```fol
 pro[] build(): non = {
     var build = .build();
-    build.meta({ name = "libbash", version = "0.2.0" });
+    build.require_fol({ minimum = "0.11.1" });
+    build.meta({ name = "libbash", version = "0.2.1" });
     build.add_dep({ alias = "std", source = "internal", target = "standard" });
     var graph = build.graph();
     var app = graph.add_exe({

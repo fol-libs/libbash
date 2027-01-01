@@ -156,7 +156,7 @@ Complete index of every exported (`[exp]`) type, constant, function, and procedu
 ## `libbash::app` (`src/app/`)
 
 ### Constants
-- `VERSION: str = "0.2.0"`
+- `VERSION: str = "0.2.1"`
 
 ### Functions & Procedures
 - `fun version_text(): str`
